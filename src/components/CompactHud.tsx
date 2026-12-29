@@ -25,14 +25,18 @@ interface CompactHudProps {
   isSpeaking: boolean;
   isCapturingScreen: boolean;
   isCatchingUp: boolean;
+  isInstantAnswering: boolean;
+  liveScreenWatch: boolean;
   elapsedSec: number;
   waveform: number[];
   tokenStats: TokenStats;
   recentBullets: string[];
+  latestTranscript?: string;
   onStart: () => void;
   onPauseToggle: () => void;
   onStop: () => void;
   onCaptureScreen: () => void;
+  onInstantAnswer: () => void;
   onCatchUp: () => void;
   onBookmark: () => void;
   onTogglePeek: () => void;
@@ -46,14 +50,18 @@ export const CompactHud: React.FC<CompactHudProps> = ({
   isSpeaking,
   isCapturingScreen,
   isCatchingUp,
+  isInstantAnswering,
+  liveScreenWatch,
   elapsedSec,
   waveform,
   tokenStats,
   recentBullets,
+  latestTranscript,
   onStart,
   onPauseToggle,
   onStop,
   onCaptureScreen,
+  onInstantAnswer,
   onCatchUp,
   onBookmark,
   onTogglePeek,
@@ -136,13 +144,27 @@ export const CompactHud: React.FC<CompactHudProps> = ({
           )}
 
           <button
+            className="glass-btn primary sm"
+            onClick={onInstantAnswer}
+            disabled={isInstantAnswering}
+            title="Instant Interview Answer from Live Screen + Voice (Ctrl+Shift+A)"
+          >
+            {isInstantAnswering ? <Loader2 size={13} className="spin" /> : <Zap size={13} />}
+            <span>Answer</span>
+          </button>
+
+          <button
             className="glass-btn sm"
             onClick={onCaptureScreen}
             disabled={isCapturingScreen}
-            title="Capture Screen Context (Ctrl+Shift+S)"
+            title={
+              liveScreenWatch
+                ? 'Live Screen Watch is ON — click to snap immediately (Ctrl+Shift+S)'
+                : 'Capture Screen Context (Ctrl+Shift+S)'
+            }
           >
             {isCapturingScreen ? <Loader2 size={13} className="spin" /> : <Camera size={13} />}
-            <span>Snap</span>
+            <span>{liveScreenWatch ? 'Live' : 'Snap'}</span>
           </button>
 
           <button
@@ -182,6 +204,22 @@ export const CompactHud: React.FC<CompactHudProps> = ({
 
       {stealth.hudPeekNotes && (
         <div className="compact-hud-peek no-drag">
+          {latestTranscript && (
+            <div
+              style={{
+                padding: '6px 9px',
+                marginBottom: 8,
+                borderRadius: 8,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                fontSize: 11.5,
+                color: '#d4d4d8',
+              }}
+            >
+              <strong style={{ color: '#6ee7b7', marginRight: 6 }}>LIVE:</strong>
+              {latestTranscript}
+            </div>
+          )}
           <div className="glass-card-title" style={{ marginBottom: 6 }}>
             <span>Live Notes Peek</span>
             <span className="mono">{recentBullets.length} latest</span>

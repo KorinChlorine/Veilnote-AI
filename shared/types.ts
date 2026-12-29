@@ -6,7 +6,14 @@ export type SttProviderId =
   | 'openai-whisper'
   | 'custom-whisper';
 
-export type EfficiencyPreset = 'ultra-lite' | 'balanced' | 'detailed';
+export type EfficiencyPreset = 'ultra-lite' | 'balanced' | 'detailed' | 'high-realtime';
+
+export type NoteTemplate =
+  | 'structured'
+  | 'interview-qa'
+  | 'cornell'
+  | 'timeline'
+  | 'tech-spec';
 
 export type MeetingMode =
   | 'general'
@@ -62,6 +69,9 @@ export interface EfficiencySettings {
   dedupeScreenshots: boolean;
   tokenBudgetCap: number; // 0 = unlimited (recommended — user stops manually)
   stripFillers: boolean;
+  liveScreenWatch: boolean; // auto-watch screen changes (great for interviews/slides)
+  liveScreenIntervalSec: number; // poll interval in seconds (only calls AI when screen changes!)
+  antiHallucinationStrict: boolean; // strict grounding against transcript/audio
 }
 
 export interface AppSettings {
@@ -71,8 +81,10 @@ export interface AppSettings {
   customBaseUrl: string;
   customSttUrl: string;
   customModel: string;
-  language: string;
+  language: string; // 'auto' or ISO 639-1 spoken input language
+  outputLanguage: string; // 'same' or target language for notes (e.g. 'en')
   defaultMode: MeetingMode;
+  noteTemplate: NoteTemplate;
   audioBitrateKbps: number;
   saveAudioRecordings: boolean;
   defaultAttendees: string;
@@ -81,6 +93,7 @@ export interface AppSettings {
   userRole: string;
   userBio: string;
   copilotTone: 'concise' | 'executive' | 'technical' | 'friendly' | 'direct';
+  onboardingCompleted?: boolean;
   stealth: StealthSettings;
   efficiency: EfficiencySettings;
 }
@@ -131,6 +144,7 @@ export interface TranscriptEntry {
   text: string;
   compressedText: string;
   durationSec: number;
+  detectedLang?: string;
 }
 
 export interface ChunkActivityLog {
@@ -155,6 +169,8 @@ export interface ChunkActivityLog {
 export interface DeltaExtractionResult {
   skip: boolean;
   transcript?: string;
+  detectedLang?: string;
+  topic?: string;
   points: string[];
   actions: Array<{ text: string; owner?: string }>;
   decisions: string[];
@@ -182,6 +198,7 @@ export interface MeetingSession {
   updatedAt: string;
   durationSec: number;
   mode: MeetingMode;
+  noteTemplate?: NoteTemplate;
   status: 'idle' | 'recording' | 'paused' | 'completed';
   attendees?: string;
   glossary?: string;
@@ -190,6 +207,7 @@ export interface MeetingSession {
   transcripts: TranscriptEntry[];
   screenshots: ScreenshotEntry[];
   bookmarks: Array<{ id: string; timestamp: string; elapsedSec: number; note: string }>;
+  agendaItems?: Array<{ id: string; text: string; done: boolean }>;
   copilotMessages: CopilotMessage[];
   audioFilePath?: string;
   tokenStats: TokenStats;
@@ -227,6 +245,17 @@ export interface StealthStatus {
   hotkeysRegistered: string[];
 }
 
+export interface SystemDiagnostics {
+  appVersion: string;
+  osBuild: number;
+  wdaProtected: boolean;
+  wdaAffinity: number;
+  vaultEncrypted: boolean;
+  displayCount: number;
+  launchAtLogin: boolean;
+  dataDir: string;
+}
+
 export interface DisplaySource {
   id: string;
   name: string;
@@ -254,7 +283,8 @@ export type HotkeyAction =
   | 'toggle-pause'
   | 'toggle-ghost'
   | 'add-bookmark'
-  | 'catch-up';
+  | 'catch-up'
+  | 'instant-answer';
 
 export interface VeilNoteApi {
   // Window & Stealth controls
@@ -314,6 +344,7 @@ export interface VeilNoteApi {
     elapsedLabel: string;
     attendees?: string;
     glossary?: string;
+    noteTemplate?: NoteTemplate;
   }) => Promise<DeltaExtractionResult>;
 
   processTextDelta: (payload: {
@@ -325,7 +356,65 @@ export interface VeilNoteApi {
     elapsedLabel: string;
     attendees?: string;
     glossary?: string;
+    noteTemplate?: NoteTemplate;
   }) => Promise<DeltaExtractionResult>;
+
+  instantInterviewAnswer: (payload: {
+    meetingId: string;
+    sourceId?: string;
+    captureFreshScreen: boolean;
+    rollingDigest: string;
+    recentTranscript: string;
+    lastScreenshotDataUrl?: string;
+    mode: MeetingMode;
+    customQuestion?: string;
+  }) => Promise<{
+    detectedQuestion: string;
+    directAnswer: string;
+    keyPoints: string[];
+    codeOrExample?: string;
+    followUp?: string;
+    screenshotUsed: boolean;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  }>;
+
+  auditNotesAgainstTranscript: (payload: {
+    markdown: string;
+    transcripts: Array<{ elapsedSec: number; speaker: string; text: string }>;
+    screenshots: Array<{ elapsedSec: number; title: string; summary: string }>;
+  }) => Promise<{
+    cleanedMarkdown: string;
+    removedHallucinations: string[];
+    verifiedCount: number;
+    summary: string;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  }>;
+
+  translateNotes: (payload: {
+    markdown: string;
+    targetLanguage: string;
+  }) => Promise<{
+    markdown: string;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  }>;
+
+  refineNotes: (payload: {
+    action: 'expand' | 'condense' | 'flashcards' | 'glossary';
+    markdown: string;
+    recentTranscript: string;
+    mode: MeetingMode;
+  }) => Promise<{
+    markdown: string;
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  }>;
 
   catchUpRecent: (payload: {
     rollingDigest: string;
@@ -344,6 +433,7 @@ export interface VeilNoteApi {
     rollingDigest: string;
     recentTranscript: string;
     lastScreenshotSummary?: string;
+    uncheckedAgenda?: string[];
     mode: MeetingMode;
   }) => Promise<{
     suggestions: Array<{ label: string; text: string }>;
@@ -383,6 +473,7 @@ export interface VeilNoteApi {
     recentTranscript: string;
     lastScreenshotDataUrl?: string;
     includeLastScreenshot: boolean;
+    uncheckedAgenda?: string[];
     mode: MeetingMode;
   }) => Promise<{
     answer: string;
@@ -438,6 +529,9 @@ export interface VeilNoteApi {
     sessionJson?: string;
   }) => Promise<{ canceled?: boolean; filePath?: string }>;
   openPathInExplorer: (filePath: string) => Promise<void>;
+  getSystemDiagnostics: () => Promise<SystemDiagnostics>;
+  setLaunchAtLogin: (enabled: boolean) => Promise<boolean>;
+  openDataFolder: () => Promise<void>;
 
   // Events from Main process
   onHotkeyAction: (cb: (action: HotkeyAction) => void) => () => void;

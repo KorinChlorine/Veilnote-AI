@@ -22,6 +22,10 @@ const api: VeilNoteApi = {
 
   processAudioChunk: (payload) => ipcRenderer.invoke('ai:process-audio', payload),
   processTextDelta: (payload) => ipcRenderer.invoke('ai:process-text', payload),
+  instantInterviewAnswer: (payload) => ipcRenderer.invoke('ai:instant-answer', payload),
+  auditNotesAgainstTranscript: (payload) => ipcRenderer.invoke('ai:audit-notes', payload),
+  translateNotes: (payload) => ipcRenderer.invoke('ai:translate-notes', payload),
+  refineNotes: (payload) => ipcRenderer.invoke('ai:refine-notes', payload),
   catchUpRecent: (payload) => ipcRenderer.invoke('ai:catch-up', payload),
   suggestSmartReplies: (payload) => ipcRenderer.invoke('ai:suggest-reply', payload),
   generateSmartTitle: (payload) => ipcRenderer.invoke('ai:generate-title', payload),
@@ -42,6 +46,9 @@ const api: VeilNoteApi = {
   exportMarkdown: (payload) => ipcRenderer.invoke('export:markdown', payload),
   exportDocument: (payload) => ipcRenderer.invoke('export:document', payload),
   openPathInExplorer: (filePath) => ipcRenderer.invoke('shell:open-path', filePath),
+  getSystemDiagnostics: () => ipcRenderer.invoke('system:diagnostics'),
+  setLaunchAtLogin: (enabled) => ipcRenderer.invoke('system:set-launch-at-login', enabled),
+  openDataFolder: () => ipcRenderer.invoke('system:open-data-folder'),
 
   onHotkeyAction: (cb: (action: HotkeyAction) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, action: HotkeyAction) => cb(action);

@@ -3,10 +3,12 @@ import type {
   EfficiencyPreset,
   EfficiencySettings,
   MeetingMode,
+  NoteTemplate,
   ProviderId,
   ProviderPresetInfo,
   TokenStats,
 } from './types';
+import { detectTextLanguage, isLikelySttHallucination } from './languageUtils';
 
 export const PROVIDER_CATALOG: Record<ProviderId, ProviderPresetInfo> = {
   gemini: {
@@ -187,42 +189,98 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderPresetInfo> = {
 export const EFFICIENCY_PRESETS: Record<EfficiencyPreset, EfficiencySettings> = {
   'ultra-lite': {
     preset: 'ultra-lite',
-    chunkDurationSec: 45,
-    silenceEndpointMs: 2800,
-    vadThreshold: 0.018,
-    minMeaningfulWords: 16,
-    maxRollingDigestWords: 95,
+    chunkDurationSec: 40,
+    silenceEndpointMs: 2600,
+    vadThreshold: 0.017,
+    minMeaningfulWords: 12,
+    maxRollingDigestWords: 110,
     screenshotMaxWidth: 960,
-    screenshotJpegQuality: 65,
+    screenshotJpegQuality: 68,
     dedupeScreenshots: true,
     tokenBudgetCap: 0, // Unlimited by default — user decides when to end the meeting
     stripFillers: true,
+    liveScreenWatch: false,
+    liveScreenIntervalSec: 10,
+    antiHallucinationStrict: true,
   },
   balanced: {
     preset: 'balanced',
-    chunkDurationSec: 25,
-    silenceEndpointMs: 2200,
+    chunkDurationSec: 22,
+    silenceEndpointMs: 2000,
     vadThreshold: 0.014,
-    minMeaningfulWords: 10,
-    maxRollingDigestWords: 150,
+    minMeaningfulWords: 8,
+    maxRollingDigestWords: 160,
     screenshotMaxWidth: 1280,
-    screenshotJpegQuality: 72,
+    screenshotJpegQuality: 74,
     dedupeScreenshots: true,
     tokenBudgetCap: 0,
     stripFillers: true,
+    liveScreenWatch: false,
+    liveScreenIntervalSec: 8,
+    antiHallucinationStrict: true,
   },
   detailed: {
     preset: 'detailed',
-    chunkDurationSec: 15,
-    silenceEndpointMs: 1800,
-    vadThreshold: 0.011,
-    minMeaningfulWords: 6,
+    chunkDurationSec: 14,
+    silenceEndpointMs: 1600,
+    vadThreshold: 0.012,
+    minMeaningfulWords: 5,
     maxRollingDigestWords: 220,
     screenshotMaxWidth: 1440,
     screenshotJpegQuality: 80,
     dedupeScreenshots: true,
     tokenBudgetCap: 0,
     stripFillers: false,
+    liveScreenWatch: false,
+    liveScreenIntervalSec: 8,
+    antiHallucinationStrict: true,
+  },
+  'high-realtime': {
+    preset: 'high-realtime',
+    chunkDurationSec: 7, // Fast 7-second real-time voice transcript chunks!
+    silenceEndpointMs: 1100, // Fast endpointing when speaker finishes a question
+    vadThreshold: 0.011,
+    minMeaningfulWords: 3, // Capture even short interview questions immediately
+    maxRollingDigestWords: 260,
+    screenshotMaxWidth: 1440,
+    screenshotJpegQuality: 82,
+    dedupeScreenshots: true, // Still 0 tokens when screen hasn't changed!
+    tokenBudgetCap: 0,
+    stripFillers: false,
+    liveScreenWatch: true, // Automatically watches screen changes for instant interview/slide context!
+    liveScreenIntervalSec: 6,
+    antiHallucinationStrict: true,
+  },
+};
+
+export const NOTE_TEMPLATE_META: Record<
+  NoteTemplate,
+  { label: string; short: string; description: string }
+> = {
+  structured: {
+    label: 'Structured Executive',
+    short: 'Executive',
+    description: 'Key Points, Action Items, Decisions, Open Questions & Screen Context',
+  },
+  'interview-qa': {
+    label: 'Interview Q&A Tracker',
+    short: 'Interview Q&A',
+    description: 'Questions Asked, Answers & Talking Points, Technical Specs, Follow-ups',
+  },
+  cornell: {
+    label: 'Cornell Study Notes',
+    short: 'Cornell Study',
+    description: 'Core Concepts, Key Questions & Cues, Examples, Action Deadlines',
+  },
+  timeline: {
+    label: 'Chronological Timeline',
+    short: 'Timeline',
+    description: 'Clean timestamped progression of topics, speaker takeaways & decisions',
+  },
+  'tech-spec': {
+    label: 'Engineering Spec & Decisions',
+    short: 'Tech Spec',
+    description: 'Architecture Decisions, Exact Metrics/APIs, Risks & Action Tickets',
   },
 };
 
@@ -233,9 +291,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customBaseUrl: 'https://openrouter.ai/api/v1',
   customSttUrl: '',
   customModel: 'google/gemini-3.5-flash-lite',
-  language: 'en',
+  language: 'auto', // Auto-detect ANY language + code-switching (Taglish, Spanglish, Japanese, etc.)
+  outputLanguage: 'same', // Keep notes in spoken language or translate cleanly
   defaultMode: 'general',
-  audioBitrateKbps: 16,
+  noteTemplate: 'structured',
+  audioBitrateKbps: 32, // 32 kbps Opus gives crisp voice quality at ZERO extra API token cost!
   saveAudioRecordings: true,
   defaultAttendees: '',
   customGlossary: '',
@@ -243,6 +303,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   userRole: '',
   userBio: '',
   copilotTone: 'concise',
+  onboardingCompleted: false,
   stealth: {
     contentProtection: true,
     skipTaskbar: false,
@@ -253,7 +314,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     hudPeekNotes: false,
     frostStyle: 'alabaster',
   },
-  efficiency: { ...EFFICIENCY_PRESETS['ultra-lite'] },
+  efficiency: { ...EFFICIENCY_PRESETS['balanced'] },
 };
 
 export const EMPTY_TOKEN_STATS: TokenStats = {
@@ -331,29 +392,33 @@ export function compressTranscriptDelta(
   originalTokensEst: number;
   compressedTokensEst: number;
   savedTokensEst: number;
+  detectedLang: { code: string; name: string };
 } {
   const originalTokensEst = estimateTokens(rawText);
   let text = rawText.replace(/\r\n/g, '\n').trim();
+  const detectedLang = detectTextLanguage(text);
 
   if (stripFillers) {
-    // Remove common verbal fillers & hesitation sounds
-    text = text
-      .replace(/\b(um+|uh+|er+|ah+|hmm+|mm+|mhm+|uh-huh)\b[,.]*/gi, ' ')
-      .replace(/\b(you know|i mean|sort of|kind of|basically|literally)\b[,.]*/gi, ' ')
-      // Collapse stuttered immediate word repetitions ("we we we need" -> "we need")
-      .replace(/\b(\w+)(\s+\1\b){1,4}/gi, '$1');
+    // Strip universal hesitation fillers safely (never corrupting non-Latin scripts)
+    text = text.replace(/\b(um+|uh+|er+|ah+|hmm+|mm+|mhm+|uh-huh)\b[,.]*/gi, ' ');
+    // Only strip English-specific filler phrases when speaking English/Taglish
+    if (detectedLang.code === 'en' || detectedLang.code === 'tl-en') {
+      text = text
+        .replace(/\b(you know|i mean|sort of|kind of|basically|literally)\b[,.]*/gi, ' ')
+        .replace(/\b(\p{L}+)(\s+\1\b){1,4}/giu, '$1');
+    }
   }
 
-  // Collapse repeated short sentences/clauses
+  // Collapse repeated adjacent sentences/clauses (Unicode-aware!)
   const sentences = text
-    .split(/(?<=[.!?])\s+|\n+/)
+    .split(/(?<=[.!?。！？])\s+|\n+/)
     .map((s) => s.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
 
   const deduped: string[] = [];
   let prevNorm = '';
   for (const s of sentences) {
-    const norm = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const norm = s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     if (norm && norm !== prevNorm) {
       deduped.push(s);
       prevNorm = norm;
@@ -370,33 +435,43 @@ export function compressTranscriptDelta(
   const compressedTokensEst = estimateTokens(compressed);
   const savedTokensEst = Math.max(0, originalTokensEst - compressedTokensEst);
 
-  return { compressed, originalTokensEst, compressedTokensEst, savedTokensEst };
+  return { compressed, originalTokensEst, compressedTokensEst, savedTokensEst, detectedLang };
 }
 
 export function evaluateMeaningfulness(
   text: string,
   minMeaningfulWords: number
-): { pass: boolean; meaningfulWords: number; totalWords: number } {
+): { pass: boolean; meaningfulWords: number; totalWords: number; hallucination?: boolean } {
+  if (isLikelySttHallucination(text)) {
+    return { pass: false, meaningfulWords: 0, totalWords: 0, hallucination: true };
+  }
+
+  // Handle non-spaced CJK & Thai scripts accurately (~2 chars ≈ 1 semantic word)
+  const cjkMatches = text.match(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f]/g);
+  const cjkWordEquiv = cjkMatches ? Math.ceil(cjkMatches.length / 2) : 0;
+
+  // Full Unicode word tokenization (supports Tagalog, Spanish, French, Arabic, Hindi, Cyrillic, Vietnamese, etc.)
   const words = text
     .toLowerCase()
-    .replace(/[^a-z0-9\s'-]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
     .split(/\s+/)
     .filter(Boolean);
 
-  let meaningfulWords = 0;
+  let meaningfulWords = cjkWordEquiv;
   for (const w of words) {
-    if (w.length >= 2 && !STOPWORDS.has(w)) {
+    if (w.length >= 2 && !STOPWORDS.has(w) && !/^[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f]+$/.test(w)) {
       meaningfulWords++;
     }
   }
 
-  // Always pass if contains numbers/dates/money/percentages and at least 4 words
-  const hasHighSignalData = /\b(\d+%|\$\d+|\d{1,2}:\d{2}|q[1-4]|v\d+\.\d+|deadline|action|decided)\b/i.test(
-    text
-  );
+  // Always pass if contains numbers, money, dates, code/version tokens, or a question mark with enough substance
+  const hasHighSignalData =
+    /\b(\d+%|\$\d+|\d{1,2}:\d{2}|q[1-4]|v\d+\.\d+|deadline|action|decided|bug|error|api)\b/i.test(
+      text
+    ) || (/[?？]/.test(text) && meaningfulWords >= 3);
 
-  const pass = meaningfulWords >= minMeaningfulWords || (hasHighSignalData && meaningfulWords >= 4);
-  return { pass, meaningfulWords, totalWords: words.length };
+  const pass = meaningfulWords >= minMeaningfulWords || (hasHighSignalData && meaningfulWords >= 3);
+  return { pass, meaningfulWords, totalWords: Math.max(words.length, cjkWordEquiv) };
 }
 
 export function capRollingDigest(digest: string, maxWords: number): string {

@@ -2,23 +2,108 @@ import type {
   DeltaExtractionResult,
   ExportPdfOptions,
   MeetingMode,
+  NoteTemplate,
   ScreenshotEntry,
 } from './types';
-import { formatDuration, MEETING_MODE_META } from './tokenOptimizer';
+import { formatDuration, MEETING_MODE_META, NOTE_TEMPLATE_META } from './tokenOptimizer';
 
-export function createInitialMarkdown(title: string, mode: MeetingMode, createdAtIso: string): string {
+export function createInitialMarkdown(
+  title: string,
+  mode: MeetingMode,
+  createdAtIso: string,
+  template: NoteTemplate = 'structured'
+): string {
   const dateStr = new Date(createdAtIso).toLocaleString(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
   const modeLabel = MEETING_MODE_META[mode]?.label ?? 'General Meeting';
+  const tplLabel = NOTE_TEMPLATE_META[template]?.short ?? 'Executive';
 
-  return `# ${title}
+  const header = `# ${title}
 
-> **Date:** ${dateStr} · **Mode:** ${modeLabel} · **Captured by:** VeilNote AI
+> **Date:** ${dateStr} · **Mode:** ${modeLabel} · **Template:** ${tplLabel} · **VeilNote AI**
+`;
 
+  if (template === 'interview-qa') {
+    return `${header}
+## Key Discussion & Answers
+<!-- Grounded interview answers and key topics will appear here -->
+
+## Questions Asked
+<!-- Questions asked by the interviewer or team will appear here -->
+
+## Action Items
+<!-- Next steps and follow-up tasks will appear here -->
+
+## Decisions
+<!-- Confirmed terms, role scope, or agreements will appear here -->
+
+## Screen Context
+<!-- Captured coding prompts, architecture diagrams, or slides will appear here -->
+`;
+  }
+
+  if (template === 'cornell') {
+    return `${header}
+## Core Concepts & Notes
+<!-- Verified concepts, definitions, and explanations will appear here -->
+
+## Cues & Open Questions
+<!-- Key review questions and unclear points will appear here -->
+
+## Action Items
+<!-- Assignments, study tasks, and deadlines will appear here -->
+
+## Decisions
+<!-- Key rules, exam dates, or confirmed facts will appear here -->
+
+## Screen Context
+<!-- Slides, formulas, and visual diagrams will appear here -->
+`;
+  }
+
+  if (template === 'timeline') {
+    return `${header}
+## Meeting Timeline
+<!-- Chronological verified takeaways will appear here -->
+
+## Action Items
+<!-- Action items with owners will appear here -->
+
+## Decisions
+<!-- Confirmed decisions will appear here -->
+
+## Open Questions & Risks
+<!-- Unresolved questions will appear here -->
+
+## Screen Context
+<!-- AI screenshot analyses will appear here -->
+`;
+  }
+
+  if (template === 'tech-spec') {
+    return `${header}
+## Technical Notes & Specs
+<!-- Verified APIs, metrics, and system details will appear here -->
+
+## Decisions
+<!-- Confirmed architecture & engineering decisions will appear here -->
+
+## Action Items
+<!-- Tickets, PRs, and owners will appear here -->
+
+## Open Questions & Risks
+<!-- Edge cases, bugs, and blockers will appear here -->
+
+## Screen Context
+<!-- Code snippets, diagrams, and dashboards will appear here -->
+`;
+  }
+
+  return `${header}
 ## Key Points
-<!-- Live key points will appear here automatically -->
+<!-- Live verified key points will appear here automatically -->
 
 ## Action Items
 <!-- Action items with owners will appear here -->
@@ -67,16 +152,36 @@ function insertLinesUnderSection(markdown: string, heading: string, lines: strin
   return `${markdown.trimEnd()}\n\n${heading}\n${block}\n`;
 }
 
+function resolveSectionHeading(markdown: string, preferred: string[]): string {
+  for (const h of preferred) {
+    const escaped = h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`^${escaped}\\s*$`, 'm').test(markdown)) {
+      return h;
+    }
+  }
+  return preferred[0];
+}
+
 export function appendDeltaToMarkdown(
   currentMarkdown: string,
   delta: DeltaExtractionResult,
-  elapsedLabel: string
+  elapsedLabel: string,
+  speakerHint?: string
 ): string {
   let md = currentMarkdown;
+  const tag = speakerHint && speakerHint !== 'Mixed' ? `${elapsedLabel} · ${speakerHint}` : elapsedLabel;
+  const topicPrefix = delta.topic?.trim() ? `**${delta.topic.trim()}:** ` : '';
 
   if (delta.points.length > 0) {
-    const lines = delta.points.map((p) => `- \`[${elapsedLabel}]\` ${p.trim()}`);
-    md = insertLinesUnderSection(md, '## Key Points', lines);
+    const targetHeading = resolveSectionHeading(md, [
+      '## Key Points',
+      '## Key Discussion & Answers',
+      '## Core Concepts & Notes',
+      '## Meeting Timeline',
+      '## Technical Notes & Specs',
+    ]);
+    const lines = delta.points.map((p, i) => `- \`[${tag}]\` ${i === 0 ? topicPrefix : ''}${p.trim()}`);
+    md = insertLinesUnderSection(md, targetHeading, lines);
   }
 
   if (delta.actions.length > 0) {
@@ -93,8 +198,13 @@ export function appendDeltaToMarkdown(
   }
 
   if (delta.questions.length > 0) {
-    const lines = delta.questions.map((q) => `- \`[${elapsedLabel}]\` ${q.trim()}`);
-    md = insertLinesUnderSection(md, '## Open Questions & Risks', lines);
+    const qHeading = resolveSectionHeading(md, [
+      '## Questions Asked',
+      '## Cues & Open Questions',
+      '## Open Questions & Risks',
+    ]);
+    const lines = delta.questions.map((q) => `- \`[${tag}]\` ${q.trim()}`);
+    md = insertLinesUnderSection(md, qHeading, lines);
   }
 
   return md;

@@ -4,6 +4,7 @@ import type {
   AppSettings,
   DeltaExtractionResult,
   MeetingMode,
+  NoteTemplate,
   ProviderId,
 } from '../shared/types';
 import {
@@ -15,6 +16,11 @@ import {
   MEETING_MODE_META,
   PROVIDER_CATALOG,
 } from '../shared/tokenOptimizer';
+import {
+  detectTextLanguage,
+  getLanguageLabel,
+  isLikelySttHallucination,
+} from '../shared/languageUtils';
 import { getApiKey } from './storage';
 
 interface LlmCallResult {
@@ -97,7 +103,7 @@ async function callGemini(params: {
   const isGemini25 = /^gemini-2\.5/i.test(cleanModel);
 
   const generationConfig: Record<string, unknown> = {
-    temperature: 0.15,
+    temperature: params.jsonMode ? 0.05 : 0.2,
     maxOutputTokens: isGemini3Plus ? params.maxOutputTokens + 256 : params.maxOutputTokens,
     ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
   };
@@ -133,6 +139,33 @@ async function callGemini(params: {
 
   if (!res.ok) {
     const errMsg = data.error?.message || `Gemini API error (${res.status})`;
+
+    // Auto-recover from transient high-demand / 503 / 429 spikes by retrying & falling back to an alternate Gemini model
+    const isTransientOverload =
+      res.status === 503 ||
+      res.status === 429 ||
+      /high demand|overloaded|try again later|unavailable|temporarily/i.test(errMsg);
+
+    if (isTransientOverload && !params._retried) {
+      const overloadFallbacks = [
+        cleanModel,
+        'gemini-3.5-flash',
+        'gemini-3-flash-preview',
+        'gemini-2.5-flash',
+      ];
+      for (const candidate of overloadFallbacks) {
+        await new Promise((r) => setTimeout(r, candidate === cleanModel ? 900 : 300));
+        try {
+          return await callGemini({
+            ...params,
+            model: candidate,
+            _retried: true,
+          });
+        } catch {
+          // try next fallback model
+        }
+      }
+    }
 
     // Auto-recover if Google deprecated a model and suggested a replacement (or 404 model not found)
     if (!params._retried) {
@@ -260,7 +293,7 @@ async function callOpenAiCompatible(params: {
   systemPrompt: string;
   userText: string;
   imageBase64?: string;
-  imageDetail?: 'low' | 'auto';
+  imageDetail?: 'low' | 'auto' | 'high';
   maxOutputTokens: number;
   jsonMode?: boolean;
 }): Promise<LlmCallResult> {
@@ -453,7 +486,12 @@ async function callUnifiedLlm(params: {
     systemPrompt: params.systemPrompt,
     userText: params.userText,
     imageBase64: params.imageBase64,
-    imageDetail: params.settings.efficiency.preset === 'ultra-lite' ? 'low' : 'auto',
+    imageDetail:
+      params.settings.efficiency.preset === 'ultra-lite'
+        ? 'low'
+        : params.settings.efficiency.preset === 'high-realtime'
+          ? 'high'
+          : 'auto',
     maxOutputTokens: params.maxOutputTokens,
     jsonMode: params.jsonMode,
   });
@@ -542,6 +580,8 @@ function resolveAudioPipeline(
 interface CompactDeltaJson {
   skip?: boolean;
   t?: string;
+  lang?: string;
+  topic?: string;
   p?: string[];
   a?: Array<{ t?: string; o?: string } | string>;
   d?: string[];
@@ -556,6 +596,8 @@ function normalizeDeltaJson(
 ): {
   skip: boolean;
   transcript?: string;
+  detectedLang?: string;
+  topic?: string;
   points: string[];
   actions: Array<{ text: string; owner?: string }>;
   decisions: string[];
@@ -573,9 +615,29 @@ function normalizeDeltaJson(
     };
   }
 
-  const points = Array.isArray(parsed.p) ? parsed.p.filter((x) => typeof x === 'string' && x.trim()) : [];
-  const decisions = Array.isArray(parsed.d) ? parsed.d.filter((x) => typeof x === 'string' && x.trim()) : [];
-  const questions = Array.isArray(parsed.q) ? parsed.q.filter((x) => typeof x === 'string' && x.trim()) : [];
+  const rawTranscript = typeof parsed.t === 'string' ? parsed.t.trim() : '';
+  // Guard against STT/audio hallucinations before allowing anything into notes!
+  if (rawTranscript && isLikelySttHallucination(rawTranscript)) {
+    return {
+      skip: true,
+      transcript: '',
+      points: [],
+      actions: [],
+      decisions: [],
+      questions: [],
+      digest: fallbackDigest,
+    };
+  }
+
+  const points = Array.isArray(parsed.p)
+    ? parsed.p.filter((x) => typeof x === 'string' && x.trim() && !isLikelySttHallucination(x))
+    : [];
+  const decisions = Array.isArray(parsed.d)
+    ? parsed.d.filter((x) => typeof x === 'string' && x.trim())
+    : [];
+  const questions = Array.isArray(parsed.q)
+    ? parsed.q.filter((x) => typeof x === 'string' && x.trim())
+    : [];
   const actions: Array<{ text: string; owner?: string }> = [];
   if (Array.isArray(parsed.a)) {
     for (const item of parsed.a) {
@@ -595,9 +657,15 @@ function normalizeDeltaJson(
     maxDigestWords
   );
 
+  const localLang = rawTranscript ? detectTextLanguage(rawTranscript).name : undefined;
+  const detectedLang =
+    (typeof parsed.lang === 'string' && parsed.lang.trim()) || localLang;
+
   return {
     skip,
-    transcript: typeof parsed.t === 'string' ? parsed.t.trim() : undefined,
+    transcript: rawTranscript || undefined,
+    detectedLang,
+    topic: typeof parsed.topic === 'string' ? parsed.topic.trim().slice(0, 48) : undefined,
     points,
     actions,
     decisions,
@@ -606,15 +674,61 @@ function normalizeDeltaJson(
   };
 }
 
-function buildCompactDeltaSystemPrompt(mode: MeetingMode, maxDigestWords: number): string {
-  const focus = MEETING_MODE_META[mode]?.focusPrompt ?? MEETING_MODE_META.general.focusPrompt;
+function buildLanguageRules(settings: AppSettings): string {
+  const inputRule =
+    !settings.language || settings.language === 'auto'
+      ? 'MULTILINGUAL INPUT: Speech may be in ANY language or mixed bilingual code-switching (e.g., Taglish, Spanglish, Hinglish, Japanese, Korean, Chinese, Spanish, French, etc.). Understand idioms and mixed terms natively.'
+      : `SPOKEN LANGUAGE: Primarily ${getLanguageLabel(settings.language)} (may include English/technical terms).`;
+
+  const outputRule =
+    !settings.outputLanguage || settings.outputLanguage === 'same'
+      ? 'OUTPUT LANGUAGE: Write notes (p, a, d, q, topic, g) in the same primary language spoken in the clip (keep technical terms as spoken). Keep transcript "t" faithful to the exact spoken language.'
+      : `OUTPUT LANGUAGE: Keep transcript "t" faithful in the original spoken language, and write all extracted notes (p, a, d, q, topic, g) cleanly in ${getLanguageLabel(settings.outputLanguage)}.`;
+
+  return `${inputRule}\n${outputRule}`;
+}
+
+function buildAntiHallucinationRules(strict: boolean): string {
+  if (!strict) {
+    return 'Only record facts actually mentioned. Omit empty arrays.';
+  }
   return [
-    `Ultra-concise live meeting note extractor. Focus: ${focus}.`,
+    'STRICT ANTI-HALLUCINATION GROUNDING:',
+    '1. ONLY record facts, numbers, dates, names, code, and tasks EXPLICITLY spoken in the input. NEVER invent, guess, or assume unstated details.',
+    '2. If the audio is silence, noise, music, typing, coughing, or unintelligible/muffled, you MUST return {"skip":true,"t":""}.',
+    '3. Keep "t" strictly verbatim to audible speech. Never fabricate greetings, "thank you for watching", or filler commentary.',
+    '4. Only put confirmed agreements in "d" (decisions). Put hypotheticals, ideas, or questions in "q".',
+  ].join('\n');
+}
+
+function buildCompactDeltaSystemPrompt(
+  mode: MeetingMode,
+  settings: AppSettings,
+  noteTemplate?: NoteTemplate
+): string {
+  const focus = MEETING_MODE_META[mode]?.focusPrompt ?? MEETING_MODE_META.general.focusPrompt;
+  const maxDigestWords = settings.efficiency.maxRollingDigestWords;
+  const templateHint =
+    noteTemplate === 'interview-qa'
+      ? 'Template: Interview Q&A — capture every interviewer question cleanly in "q" and concrete answers/requirements in "p".'
+      : noteTemplate === 'cornell'
+        ? 'Template: Cornell Study — capture clear concepts/definitions in "p" and review questions in "q".'
+        : noteTemplate === 'tech-spec'
+          ? 'Template: Tech Spec — capture exact numbers, endpoints, schemas, and tradeoffs in "p" and confirmed architecture choices in "d".'
+          : '';
+
+  return [
+    `Accurate live meeting note extractor. Focus: ${focus}.`,
+    templateHint,
+    buildLanguageRules(settings),
+    buildAntiHallucinationRules(settings.efficiency.antiHallucinationStrict !== false),
     `Return ONLY valid compact JSON.`,
     `If segment has only small talk, greetings, filler, or repeats [RECENT], return {"skip":true}.`,
-    `Otherwise return: {"skip":false,"p":[max 3 crisp points],"a":[{"t":"action","o":"owner"}],"d":[decisions],"q":[open questions/risks],"g":"updated rolling context <=${maxDigestWords}w"}.`,
-    `Be concrete: keep numbers, dates, names, specs. Omit empty arrays.`,
-  ].join('\n');
+    `Otherwise return: {"skip":false,"lang":"detected language name","topic":"2-4 word topic","p":[max 3 concrete grounded points],"a":[{"t":"action","o":"owner"}],"d":[confirmed decisions],"q":[questions/risks],"g":"updated grounded rolling context <=${maxDigestWords}w"}.`,
+    `Preserve exact numbers, dates, names, and technical terms. Omit empty arrays.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export async function processTextDeltaWithAi(params: {
@@ -627,10 +741,11 @@ export async function processTextDeltaWithAi(params: {
   elapsedLabel: string;
   attendees?: string;
   glossary?: string;
+  noteTemplate?: NoteTemplate;
   whisperSeconds?: number;
   whisperProvider?: 'groq-whisper' | 'openai-whisper';
 }): Promise<DeltaExtractionResult> {
-  const { compressed, savedTokensEst } = compressTranscriptDelta(
+  const { compressed, savedTokensEst, detectedLang } = compressTranscriptDelta(
     params.text,
     params.settings.efficiency.stripFillers
   );
@@ -641,7 +756,6 @@ export async function processTextDeltaWithAi(params: {
   );
 
   if (!gate.pass) {
-    // We skipped an entire LLM call! Estimate tokens saved (~system + context + delta + output)
     const avoidedTokens =
       140 +
       estimateTokens(params.rollingDigest) +
@@ -651,7 +765,8 @@ export async function processTextDeltaWithAi(params: {
 
     return {
       skip: true,
-      transcript: compressed,
+      transcript: gate.hallucination ? '' : compressed,
+      detectedLang: gate.hallucination ? undefined : detectedLang.name,
       points: [],
       actions: [],
       decisions: [],
@@ -668,7 +783,9 @@ export async function processTextDeltaWithAi(params: {
         whisperSeconds: params.whisperSeconds,
         sttProvider: params.whisperProvider,
       }),
-      skippedReason: `Low-signal speech (${gate.meaningfulWords} key words) — LLM call skipped`,
+      skippedReason: gate.hallucination
+        ? 'Filtered STT silence hallucination (0 LLM tokens)'
+        : `Low-signal speech (${gate.meaningfulWords} key words) — LLM call skipped`,
     };
   }
 
@@ -684,21 +801,22 @@ export async function processTextDeltaWithAi(params: {
     glossaryHint ? `[TERMS] ${glossaryHint}` : '',
     cappedCtx ? `[CTX] ${cappedCtx}` : '',
     recentBlock ? `[RECENT] ${recentBlock}` : '',
-    `[NEW ${params.elapsedLabel} ${params.speakerHint}] ${compressed}`,
+    `[NEW ${params.elapsedLabel} ${params.speakerHint} (${detectedLang.name})] ${compressed}`,
   ]
     .filter(Boolean)
     .join('\n');
 
   const systemPrompt = buildCompactDeltaSystemPrompt(
     params.mode,
-    params.settings.efficiency.maxRollingDigestWords
+    params.settings,
+    params.noteTemplate ?? params.settings.noteTemplate
   );
 
   const res = await callUnifiedLlm({
     settings: params.settings,
     systemPrompt,
     userText,
-    maxOutputTokens: params.settings.efficiency.preset === 'ultra-lite' ? 260 : 380,
+    maxOutputTokens: params.settings.efficiency.preset === 'ultra-lite' ? 300 : 440,
     jsonMode: true,
   });
 
@@ -709,7 +827,6 @@ export async function processTextDeltaWithAi(params: {
     params.settings.efficiency.maxRollingDigestWords
   );
 
-  // Rolling-delta vs naive full-history savings estimate
   const cost = estimateCostUsd({
     provider: res.provider,
     model: res.model,
@@ -722,6 +839,7 @@ export async function processTextDeltaWithAi(params: {
   return {
     ...norm,
     transcript: compressed,
+    detectedLang: norm.detectedLang || detectedLang.name,
     inputTokens: res.inputTokens,
     outputTokens: res.outputTokens,
     savedTokensEstimate: savedTokensEst + (norm.skip ? 120 : 40),
@@ -742,11 +860,13 @@ export async function processAudioChunkWithAi(params: {
   elapsedLabel: string;
   attendees?: string;
   glossary?: string;
+  noteTemplate?: NoteTemplate;
 }): Promise<DeltaExtractionResult> {
   const pipeline = resolveAudioPipeline(params.settings);
   const audioBuffer = Buffer.from(params.audioBase64, 'base64');
+  const isRealtime = params.settings.efficiency.preset === 'high-realtime';
 
-  // Path 1: Gemini Single-Pass Native Audio -> Delta JSON (1 API call total!)
+  // Path 1: Gemini Single-Pass Native Audio -> Grounded Transcript + Delta JSON
   if (pipeline === 'gemini-native') {
     const apiKey = getKeyOrThrow('gemini');
     const model =
@@ -759,20 +879,30 @@ export async function processAudioChunkWithAi(params: {
     const focus = MEETING_MODE_META[params.mode]?.focusPrompt ?? MEETING_MODE_META.general.focusPrompt;
     const attendeesHint = (params.attendees ?? params.settings.defaultAttendees ?? '').trim().slice(0, 140);
     const glossaryHint = (params.glossary ?? params.settings.customGlossary ?? '').trim().slice(0, 180);
+    const tpl = params.noteTemplate ?? params.settings.noteTemplate;
 
     const systemPrompt = [
-      `Listen to this meeting audio clip (${params.elapsedLabel}, source: ${params.speakerHint}). Focus: ${focus}.`,
-      `Return ONLY compact JSON.`,
-      `If silence, noise, filler, or nothing new beyond [RECENT], return {"skip":true,"t":""}.`,
-      `Otherwise return: {"skip":false,"t":"clean 1-2 sentence verbatim/concise transcript","p":[max 3 important points],"a":[{"t":"action","o":"owner"}],"d":[decisions],"q":[questions/risks],"g":"updated <=${maxDigest}w rolling context"}.`,
-    ].join('\n');
+      `Listen carefully to this meeting audio clip (${params.elapsedLabel}, source: ${params.speakerHint}). Focus: ${focus}.`,
+      tpl === 'interview-qa'
+        ? 'Interview Mode: Always capture exact questions asked in "q" and key factual answers in "p".'
+        : '',
+      buildLanguageRules(params.settings),
+      buildAntiHallucinationRules(params.settings.efficiency.antiHallucinationStrict !== false),
+      `Return ONLY valid compact JSON.`,
+      isRealtime
+        ? `Even for brief utterances or questions, ALWAYS return the exact audible speech in "t" and "lang" (set "skip":true ONLY for note bullets if nothing notable, or {"skip":true,"t":""} if silent/noise).`
+        : `If silence, noise, filler, or nothing new beyond [RECENT], return {"skip":true,"t":""}.`,
+      `JSON format: {"skip":false,"lang":"detected language","topic":"2-4 word topic","t":"faithful verbatim transcript of audible speech","p":[max 3 grounded points],"a":[{"t":"action","o":"owner"}],"d":[confirmed decisions],"q":[questions/risks],"g":"updated grounded rolling context <=${maxDigest}w"}.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const promptText = [
       attendeesHint ? `[PEOPLE] ${attendeesHint}` : '',
       glossaryHint ? `[TERMS] ${glossaryHint}` : '',
       cappedCtx ? `[CTX] ${cappedCtx}` : '',
       recentBlock ? `[RECENT] ${recentBlock}` : '',
-      `Analyze the attached audio clip.`,
+      `Transcribe audible speech faithfully and extract only grounded meeting notes.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -787,7 +917,7 @@ export async function processAudioChunkWithAi(params: {
         { text: promptText },
         { inline_data: { mime_type: cleanMime, data: params.audioBase64 } },
       ],
-      maxOutputTokens: params.settings.efficiency.preset === 'ultra-lite' ? 320 : 450,
+      maxOutputTokens: isRealtime ? 480 : params.settings.efficiency.preset === 'ultra-lite' ? 340 : 460,
       jsonMode: true,
     });
 
@@ -804,14 +934,17 @@ export async function processAudioChunkWithAi(params: {
       ...norm,
       inputTokens: res.inputTokens,
       outputTokens: res.outputTokens,
-      // Single-pass avoids a separate STT + LLM prompt overhead (~180 tokens saved per chunk)
       savedTokensEstimate: norm.skip ? 220 : 140,
       estimatedCostUsd: cost,
-      skippedReason: norm.skip ? 'No notable speech in audio clip' : undefined,
+      skippedReason: norm.skip
+        ? norm.transcript
+          ? 'Real-time transcript captured (no new bullet needed)'
+          : 'No clear speech in audio clip'
+        : undefined,
     };
   }
 
-  // Path 2: Whisper STT -> Local Compression -> Importance Gate -> Delta LLM
+  // Path 2: Whisper STT -> Hallucination Check -> Unicode Compression -> Importance Gate -> Delta LLM
   const ext = params.mimeType.includes('mp4')
     ? 'm4a'
     : params.mimeType.includes('wav')
@@ -828,7 +961,7 @@ export async function processAudioChunkWithAi(params: {
     fileName: `chunk.${ext}`,
   });
 
-  if (!rawTranscript || rawTranscript.trim().length < 4) {
+  if (!rawTranscript || rawTranscript.trim().length < 2 || isLikelySttHallucination(rawTranscript)) {
     return {
       skip: true,
       transcript: '',
@@ -839,7 +972,7 @@ export async function processAudioChunkWithAi(params: {
       digest: params.rollingDigest,
       inputTokens: 0,
       outputTokens: 0,
-      savedTokensEstimate: 220,
+      savedTokensEstimate: 240,
       estimatedCostUsd: estimateCostUsd({
         provider: params.settings.llmProvider,
         model: getEffectiveModel(params.settings, params.settings.llmProvider),
@@ -848,7 +981,7 @@ export async function processAudioChunkWithAi(params: {
         whisperSeconds: params.durationSec,
         sttProvider: pipeline === 'custom-whisper' ? undefined : pipeline,
       }),
-      skippedReason: 'No intelligible speech transcribed',
+      skippedReason: 'Filtered noise / STT hallucination',
     };
   }
 
@@ -862,6 +995,7 @@ export async function processAudioChunkWithAi(params: {
     elapsedLabel: params.elapsedLabel,
     attendees: params.attendees,
     glossary: params.glossary,
+    noteTemplate: params.noteTemplate,
     whisperSeconds: params.durationSec,
     whisperProvider: pipeline === 'custom-whisper' ? undefined : pipeline,
   });
@@ -924,6 +1058,7 @@ export async function suggestSmartRepliesWithAi(params: {
   rollingDigest: string;
   recentTranscript: string;
   lastScreenshotSummary?: string;
+  uncheckedAgenda?: string[];
   mode: MeetingMode;
 }): Promise<{
   suggestions: Array<{ label: string; text: string }>;
@@ -935,6 +1070,9 @@ export async function suggestSmartRepliesWithAi(params: {
   const systemPrompt = [
     `Live meeting wingman (${MEETING_MODE_META[params.mode].label}). Suggest 3 concise, smart, natural things the user could say or ask right now.`,
     identityBlock ? `Tailor these specifically to the user:\n${identityBlock}` : '',
+    params.uncheckedAgenda?.length
+      ? `The user still wants to cover these agenda goals: ${params.uncheckedAgenda.slice(0, 5).join('; ')}. Weave one naturally if relevant.`
+      : '',
     getToneInstruction(params.settings.copilotTone),
     `Return ONLY valid JSON: {"suggestions":[{"label":"Sharp Question","text":"..."},{"label":"Insight / Value Add","text":"..."},{"label":"Next Step","text":"..."}]}`,
     `Keep each suggestion 1-2 short natural sentences ready to speak out loud.`,
@@ -1123,6 +1261,7 @@ export async function askCopilotWithAi(params: {
   rollingDigest: string;
   recentTranscript: string;
   lastScreenshotBase64?: string;
+  uncheckedAgenda?: string[];
   mode: MeetingMode;
 }): Promise<{
   answer: string;
@@ -1141,6 +1280,9 @@ export async function askCopilotWithAi(params: {
     `You are VeilNote, a stealth real-time meeting copilot (${MEETING_MODE_META[params.mode].label}).`,
     toneGuide,
     identityBlock ? `Personalize your answers knowing who the user is:\n${identityBlock}` : '',
+    params.uncheckedAgenda?.length
+      ? `[UNCOVERED MEETING GOALS]\n${params.uncheckedAgenda.slice(0, 6).map((g) => `- ${g}`).join('\n')}`
+      : '',
     `Use crisp markdown bullets when helpful.`,
   ]
     .filter(Boolean)
@@ -1394,6 +1536,245 @@ export async function summarizeImportedAudioFile(params: {
       outputTokens: res.outputTokens,
       whisperSeconds: Math.max(30, Math.round(stat.size / 12000)),
       sttProvider: pipeline === 'custom-whisper' ? undefined : pipeline,
+    }),
+  };
+}
+
+export async function instantInterviewAnswerWithAi(params: {
+  settings: AppSettings;
+  rollingDigest: string;
+  recentTranscript: string;
+  imageBase64?: string;
+  mode: MeetingMode;
+  customQuestion?: string;
+}): Promise<{
+  detectedQuestion: string;
+  directAnswer: string;
+  keyPoints: string[];
+  codeOrExample?: string;
+  followUp?: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}> {
+  const identityBlock = buildUserIdentityBlock(params.settings);
+  const toneGuide = getToneInstruction(params.settings.copilotTone);
+  const outLang =
+    params.settings.outputLanguage && params.settings.outputLanguage !== 'same'
+      ? `Write your response in ${getLanguageLabel(params.settings.outputLanguage)}.`
+      : 'Match the primary language used in the question/screen.';
+
+  const systemPrompt = [
+    `You are VeilNote Live Interview & Screen Copilot (${MEETING_MODE_META[params.mode].label}).`,
+    `Analyze BOTH the attached live screen (if present) AND the real-time voice transcript to understand what is happening RIGHT NOW.`,
+    identityBlock ? `${identityBlock}` : '',
+    toneGuide,
+    outLang,
+    `Strictly ground your response in the actual question/problem visible on screen or spoken in transcript. Never invent unrelated facts.`,
+    `Return ONLY valid JSON:`,
+    `{"detectedQuestion":"exact question/problem being asked right now","directAnswer":"crisp, natural, spoken-ready answer (2-4 sentences)","keyPoints":["3-4 crisp supporting points, complexity/tradeoffs, or facts"],"codeOrExample":"clean code or concrete example if technical/coding/math, else empty string","followUp":"1 sharp clarifying question to ask back"}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const userText = [
+    params.rollingDigest ? `[SESSION CONTEXT]\n${params.rollingDigest}` : '',
+    params.recentTranscript ? `[LIVE VOICE TRANSCRIPT (LAST 60-90s)]\n${params.recentTranscript.slice(-2200)}` : '',
+    params.customQuestion ? `[USER FOCUS]\n${params.customQuestion}` : '',
+    params.imageBase64
+      ? 'Analyze the attached live screenshot together with the recent spoken transcript and produce the best immediate answer.'
+      : 'Analyze the recent spoken transcript and produce the best immediate answer.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await callUnifiedLlm({
+    settings: params.settings,
+    systemPrompt,
+    userText,
+    imageBase64: params.imageBase64,
+    maxOutputTokens: 900,
+    jsonMode: true,
+  });
+
+  const parsed = safeParseJson<{
+    detectedQuestion?: string;
+    directAnswer?: string;
+    keyPoints?: string[];
+    codeOrExample?: string;
+    followUp?: string;
+  }>(res.text);
+
+  return {
+    detectedQuestion: parsed?.detectedQuestion?.trim() || 'Live Meeting / Interview Context',
+    directAnswer: parsed?.directAnswer?.trim() || res.text.slice(0, 600),
+    keyPoints: Array.isArray(parsed?.keyPoints)
+      ? parsed.keyPoints.filter((x) => typeof x === 'string' && x.trim()).slice(0, 5)
+      : [],
+    codeOrExample: parsed?.codeOrExample?.trim() || undefined,
+    followUp: parsed?.followUp?.trim() || undefined,
+    inputTokens: res.inputTokens,
+    outputTokens: res.outputTokens,
+    estimatedCostUsd: estimateCostUsd({
+      provider: res.provider,
+      model: res.model,
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+    }),
+  };
+}
+
+export async function auditNotesAgainstTranscriptWithAi(params: {
+  settings: AppSettings;
+  markdown: string;
+  transcripts: Array<{ elapsedSec: number; speaker: string; text: string }>;
+  screenshots: Array<{ elapsedSec: number; title: string; summary: string }>;
+}): Promise<{
+  cleanedMarkdown: string;
+  removedHallucinations: string[];
+  verifiedCount: number;
+  summary: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}> {
+  const transcriptText = params.transcripts
+    .map((t) => `[${Math.floor(t.elapsedSec / 60)}:${String(t.elapsedSec % 60).padStart(2, '0')} ${t.speaker}] ${t.text}`)
+    .join('\n')
+    .slice(-14000);
+
+  const shotText = params.screenshots
+    .map((s) => `[Screen ${Math.floor(s.elapsedSec / 60)}:${String(s.elapsedSec % 60).padStart(2, '0')}] ${s.title}: ${s.summary}`)
+    .join('\n')
+    .slice(-3000);
+
+  const systemPrompt = [
+    `You are a strict fact-checker auditing AI-generated meeting notes against the ground-truth transcript and screenshots.`,
+    `1. Keep ONLY bullets, numbers, names, decisions, and action items supported by the transcript, screenshots, or user bookmarks.`,
+    `2. Remove or correct any hallucinated, invented, or unsupported claims.`,
+    `3. Preserve the Markdown structure, timestamps, and checkboxes (- [ ] / - [x]).`,
+    `Return ONLY valid JSON:`,
+    `{"cleanedMarkdown":"full verified Markdown","removedHallucinations":["short description of each removed/fixed hallucination"],"verifiedCount":12,"summary":"1-sentence audit report"}`,
+  ].join('\n');
+
+  const userText = [
+    `[CURRENT MARKDOWN NOTES]\n${params.markdown.slice(0, 10000)}`,
+    `[GROUND-TRUTH TRANSCRIPT]\n${transcriptText || '(No transcript recorded yet)'}`,
+    shotText ? `[GROUND-TRUTH SCREENSHOTS]\n${shotText}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await callUnifiedLlm({
+    settings: params.settings,
+    systemPrompt,
+    userText,
+    maxOutputTokens: 1800,
+    jsonMode: true,
+  });
+
+  const parsed = safeParseJson<{
+    cleanedMarkdown?: string;
+    removedHallucinations?: string[];
+    verifiedCount?: number;
+    summary?: string;
+  }>(res.text);
+
+  return {
+    cleanedMarkdown: parsed?.cleanedMarkdown?.trim() || params.markdown,
+    removedHallucinations: Array.isArray(parsed?.removedHallucinations)
+      ? parsed.removedHallucinations.filter((x) => typeof x === 'string' && x.trim())
+      : [],
+    verifiedCount: typeof parsed?.verifiedCount === 'number' ? parsed.verifiedCount : 0,
+    summary:
+      parsed?.summary?.trim() || 'Completed fact-check audit against captured transcript.',
+    inputTokens: res.inputTokens,
+    outputTokens: res.outputTokens,
+    estimatedCostUsd: estimateCostUsd({
+      provider: res.provider,
+      model: res.model,
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+    }),
+  };
+}
+
+export async function translateNotesWithAi(params: {
+  settings: AppSettings;
+  markdown: string;
+  targetLanguage: string;
+}): Promise<{
+  markdown: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}> {
+  const targetLabel = getLanguageLabel(params.targetLanguage);
+  const res = await callUnifiedLlm({
+    settings: params.settings,
+    systemPrompt: [
+      `Translate these Markdown meeting notes naturally and accurately into ${targetLabel}.`,
+      `Preserve ALL Markdown headings, bullets, checkboxes (- [ ] / - [x]), timestamps (\`[mm:ss]\`), code blocks, URLs, product names, and exact numbers.`,
+      `Output ONLY the translated Markdown.`,
+    ].join('\n'),
+    userText: params.markdown.slice(0, 14000),
+    maxOutputTokens: 1800,
+    jsonMode: false,
+  });
+
+  return {
+    markdown: res.text.replace(/^```markdown\s*/i, '').replace(/```$/, '').trim() || params.markdown,
+    inputTokens: res.inputTokens,
+    outputTokens: res.outputTokens,
+    estimatedCostUsd: estimateCostUsd({
+      provider: res.provider,
+      model: res.model,
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+    }),
+  };
+}
+
+export async function refineNotesWithAi(params: {
+  settings: AppSettings;
+  action: 'expand' | 'condense' | 'flashcards' | 'glossary';
+  markdown: string;
+  recentTranscript: string;
+  mode: MeetingMode;
+}): Promise<{
+  markdown: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}> {
+  const guideMap = {
+    expand:
+      'Enrich terse bullets with concrete details ONLY from the provided transcript (zero invention). Keep exact Markdown sections, timestamps, and checkboxes.',
+    condense:
+      'Condense these notes into a razor-sharp 1-page executive brief. Merge duplicates while keeping all decisions, action items (- [ ]), numbers, and deadlines.',
+    flashcards:
+      'Keep the existing Markdown notes intact and append a `## Review Q&A / Flashcards` section at the bottom with 5-8 crisp Q&A pairs based strictly on the notes.',
+    glossary:
+      'Keep the existing Markdown notes intact and append a `## Key Terms & Glossary` Markdown table at the bottom defining key technical terms, acronyms, and entities mentioned.',
+  };
+
+  const res = await callUnifiedLlm({
+    settings: params.settings,
+    systemPrompt: `You refine meeting notes (${MEETING_MODE_META[params.mode].label}). ${guideMap[params.action]} Never hallucinate unsupported facts. Output ONLY clean Markdown.`,
+    userText: `[NOTES]\n${params.markdown.slice(0, 11000)}\n\n[TRANSCRIPT EVIDENCE]\n${params.recentTranscript.slice(-5000)}`,
+    maxOutputTokens: 1800,
+    jsonMode: false,
+  });
+
+  return {
+    markdown: res.text.replace(/^```markdown\s*/i, '').replace(/```$/, '').trim() || params.markdown,
+    inputTokens: res.inputTokens,
+    outputTokens: res.outputTokens,
+    estimatedCostUsd: estimateCostUsd({
+      provider: res.provider,
+      model: res.model,
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
     }),
   };
 }

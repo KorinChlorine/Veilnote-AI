@@ -2,6 +2,7 @@ import React from 'react';
 import {
   EyeOff,
   Ghost,
+  HelpCircle,
   Maximize2,
   Minimize2,
   Minus,
@@ -23,6 +24,7 @@ interface TitleBarProps {
   bufferedSpeechSec: number;
   onUpdateStealth: (patch: Partial<StealthSettings>) => void;
   onVerifyStealth: () => void;
+  onOpenShortcuts: () => void;
 }
 
 const FROST_CYCLE: FrostStyle[] = ['crystal', 'alabaster', 'pearl'];
@@ -41,6 +43,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   bufferedSpeechSec,
   onUpdateStealth,
   onVerifyStealth,
+  onOpenShortcuts,
 }) => {
   const currentFrost: FrostStyle = stealth.frostStyle || 'alabaster';
 
@@ -164,6 +167,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           onClick={() => onUpdateStealth({ alwaysOnTop: !stealth.alwaysOnTop })}
         >
           <Pin size={14} />
+        </button>
+
+        <button
+          className="icon-btn"
+          title="Keyboard Shortcuts & System Readiness Check (Ctrl+/)"
+          onClick={onOpenShortcuts}
+        >
+          <HelpCircle size={14} />
         </button>
 
         <button

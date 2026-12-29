@@ -113,10 +113,26 @@ export class MeetingAudioEngine {
     this.mixAnalyser.fftSize = 256;
     this.mixAnalyser.smoothingTimeConstant = 0.65;
 
+    // Speech clarity chain: strip <85Hz rumble/hum + gently level quiet speakers (0 extra API tokens, far fewer hallucinations!)
     const mixGain = this.audioCtx.createGain();
     mixGain.gain.value = 1.0;
-    mixGain.connect(this.mixAnalyser);
-    mixGain.connect(this.destination);
+
+    const highpass = this.audioCtx.createBiquadFilter();
+    highpass.type = 'highpass';
+    highpass.frequency.value = 85;
+    highpass.Q.value = 0.7;
+
+    const compressor = this.audioCtx.createDynamicsCompressor();
+    compressor.threshold.value = -24;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 3.5;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.15;
+
+    mixGain.connect(highpass);
+    highpass.connect(compressor);
+    compressor.connect(this.mixAnalyser);
+    compressor.connect(this.destination);
 
     let systemActive = false;
     let micActive = false;
@@ -276,7 +292,7 @@ export class MeetingAudioEngine {
     this.systemEnergyAccum = 0;
     this.micEnergyAccum = 0;
 
-    const bitrate = Math.max(12, Math.min(48, this.config.chunkBitrateKbps || 16)) * 1000;
+    const bitrate = Math.max(24, Math.min(64, this.config.chunkBitrateKbps || 32)) * 1000;
     this.chunkRecorder = new MediaRecorder(this.destination.stream, {
       mimeType: this.mimeType,
       audioBitsPerSecond: bitrate,
@@ -376,28 +392,33 @@ export class MeetingAudioEngine {
     });
 
     const elapsedWindowMs = Date.now() - this.chunkWindowStartMs;
-    const targetSpeechMs = (this.config.chunkDurationSec || 35) * 1000;
-    const maxSilentWindowMs = 20_000;
+    const targetSpeechMs = (this.config.chunkDurationSec || 22) * 1000;
+    const isFastRealtime = targetSpeechMs <= 10_000;
+    const minSpeechBeforePauseMs = isFastRealtime ? 2200 : Math.min(targetSpeechMs * 0.5, 10_000);
 
     if (this.isRotating) return;
 
-    // Case A: Long pure silence -> drop chunk locally, spend 0 tokens!
-    if (this.chunkSpeechMs < 1200 && elapsedWindowMs >= maxSilentWindowMs) {
+    // Case A: Pre-Speech Rolling Reset — if 5s pass with no speech, reset silent buffer immediately
+    // so we NEVER send long silent lead-ins that waste tokens & cause STT hallucinations!
+    if (this.chunkSpeechMs < 400 && elapsedWindowMs >= 5000) {
       void this.rotateChunk(false);
       return;
     }
 
     // Case B: Enough speech accumulated + natural pause endpoint -> flush chunk!
     if (
-      this.chunkSpeechMs >= Math.min(targetSpeechMs * 0.65, 14_000) &&
-      this.continuousSilenceMs >= (this.config.silenceEndpointMs || 2400)
+      this.chunkSpeechMs >= minSpeechBeforePauseMs &&
+      this.continuousSilenceMs >= (this.config.silenceEndpointMs || 2000)
     ) {
       void this.rotateChunk(false);
       return;
     }
 
-    // Case C: Continuous speech reached target batch cap -> flush chunk!
-    if (this.chunkSpeechMs >= targetSpeechMs) {
+    // Case C: Continuous speech reached target batch cap (or total window grew too long with scattered speech) -> flush chunk!
+    if (
+      this.chunkSpeechMs >= targetSpeechMs ||
+      (this.chunkSpeechMs >= 1600 && elapsedWindowMs >= Math.max(targetSpeechMs + 12_000, 18_000))
+    ) {
       void this.rotateChunk(false);
     }
   }
@@ -439,8 +460,8 @@ export class MeetingAudioEngine {
     const blobs = this.currentChunkBlobs;
     this.currentChunkBlobs = [];
 
-    // VAD Gate: drop pure silence or micro-noise without calling any API!
-    if (!forceEmit && speechMs < 1500) {
+    // VAD Gate: drop pure silence or micro-noise (< 1.2s of speech) without calling any API!
+    if (!forceEmit && speechMs < 1200) {
       this.callbacks.onSilenceSkipped(windowSec);
       return;
     }

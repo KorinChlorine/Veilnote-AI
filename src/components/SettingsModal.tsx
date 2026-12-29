@@ -25,7 +25,13 @@ import type {
   StealthStatus,
   SttProviderId,
 } from '../../shared/types';
-import { EFFICIENCY_PRESETS, PROVIDER_CATALOG } from '../../shared/tokenOptimizer';
+import {
+  EFFICIENCY_PRESETS,
+  NOTE_TEMPLATE_META,
+  PROVIDER_CATALOG,
+} from '../../shared/tokenOptimizer';
+import { INPUT_LANGUAGES, OUTPUT_LANGUAGES } from '../../shared/languageUtils';
+import type { NoteTemplate } from '../../shared/types';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -532,25 +538,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="col" style={{ gap: 14 }}>
               <div className="glass-card">
                 <div className="glass-card-title">
-                  <span>Token-Saver Preset</span>
+                  <span>Performance &amp; Real-Time Preset</span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   {(
                     [
                       {
                         id: 'ultra-lite',
                         title: 'Ultra-Lite',
-                        desc: '45s speech batches · 95w digest · 960px low-tok vision · strict silence & small-talk skip',
+                        desc: '40s speech batches · 110w digest · 960px low-tok vision · max token savings',
                       },
                       {
                         id: 'balanced',
                         title: 'Balanced',
-                        desc: '25s speech batches · 150w digest · 1280px vision · crisp detail with low cost',
+                        desc: '22s speech batches · 160w digest · 1280px vision · crisp grounded notes',
                       },
                       {
                         id: 'detailed',
                         title: 'Detailed',
-                        desc: '15s speech batches · 220w digest · 1440px vision · captures finer nuances',
+                        desc: '14s speech batches · 220w digest · 1440px vision · richer detail',
+                      },
+                      {
+                        id: 'high-realtime',
+                        title: 'High · Live Interview (Instant)',
+                        desc: '7s real-time voice transcript · auto live screen watch (6s) · 1440px high-detail vision · instant context',
                       },
                     ] as const
                   ).map((p) => (
@@ -589,6 +600,148 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              {/* Live Screen Watch & Anti-Hallucination Controls */}
+              <div className="glass-card col" style={{ gap: 11 }}>
+                <div className="glass-card-title">
+                  <span>Accuracy, Live Screen Watch &amp; Languages</span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                  <div className="col" style={{ gap: 4 }}>
+                    <label className="muted" style={{ fontSize: 11 }}>
+                      Spoken Input Language
+                    </label>
+                    <select
+                      className="glass-select"
+                      value={draft.language || 'auto'}
+                      onChange={(e) => void applySettings({ ...draft, language: e.target.value })}
+                    >
+                      {INPUT_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col" style={{ gap: 4 }}>
+                    <label className="muted" style={{ fontSize: 11 }}>
+                      Output Notes Language
+                    </label>
+                    <select
+                      className="glass-select"
+                      value={draft.outputLanguage || 'same'}
+                      onChange={(e) =>
+                        void applySettings({ ...draft, outputLanguage: e.target.value })
+                      }
+                    >
+                      {OUTPUT_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col" style={{ gap: 4 }}>
+                    <label className="muted" style={{ fontSize: 11 }}>
+                      Default Note Template
+                    </label>
+                    <select
+                      className="glass-select"
+                      value={draft.noteTemplate || 'structured'}
+                      onChange={(e) =>
+                        void applySettings({
+                          ...draft,
+                          noteTemplate: e.target.value as NoteTemplate,
+                        })
+                      }
+                    >
+                      {(Object.keys(NOTE_TEMPLATE_META) as NoteTemplate[]).map((tpl) => (
+                        <option key={tpl} value={tpl}>
+                          {NOTE_TEMPLATE_META[tpl].label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="row" style={{ justifyContent: 'space-between', paddingTop: 4 }}>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      Strict Anti-Hallucination Grounding
+                    </div>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      Enforces verbatim-only extraction, drops silence/noise hallucinations, and
+                      prevents invented facts
+                    </div>
+                  </div>
+                  <div
+                    className={`toggle-switch ${draft.efficiency.antiHallucinationStrict !== false ? 'on' : ''}`}
+                    onClick={() =>
+                      void applySettings({
+                        ...draft,
+                        efficiency: {
+                          ...draft.efficiency,
+                          antiHallucinationStrict:
+                            draft.efficiency.antiHallucinationStrict === false,
+                        },
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      Auto Live Screen Watch (Stealth Vision Sync)
+                    </div>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      Checks screen every {draft.efficiency.liveScreenIntervalSec || 6}s while
+                      listening — 0 tokens when screen is unchanged, instant AI update on slide/code
+                      changes
+                    </div>
+                  </div>
+                  <div
+                    className={`toggle-switch ${draft.efficiency.liveScreenWatch ? 'on' : ''}`}
+                    onClick={() =>
+                      void applySettings({
+                        ...draft,
+                        efficiency: {
+                          ...draft.efficiency,
+                          liveScreenWatch: !draft.efficiency.liveScreenWatch,
+                        },
+                      })
+                    }
+                  />
+                </div>
+
+                {draft.efficiency.liveScreenWatch && (
+                  <div className="col" style={{ gap: 4 }}>
+                    <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+                      <span>Screen Watch Check Interval</span>
+                      <span className="mono">{draft.efficiency.liveScreenIntervalSec || 6}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={20}
+                      value={draft.efficiency.liveScreenIntervalSec || 6}
+                      onChange={(e) =>
+                        void applySettings({
+                          ...draft,
+                          efficiency: {
+                            ...draft.efficiency,
+                            liveScreenIntervalSec: Number(e.target.value),
+                          },
+                        })
+                      }
+                      className="glass-range"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div className="glass-card col" style={{ gap: 12 }}>
                 <div className="glass-card-title">
                   <span>Soft Token Checkpoint & Fine-Tuning</span>
@@ -618,7 +771,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={12}
+                      min={5}
                       max={60}
                       value={draft.efficiency.chunkDurationSec}
                       onChange={(e) =>
@@ -941,6 +1094,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {[
                     ['Ctrl + Shift + H', 'Panic Hide / Show VeilNote'],
+                    ['Ctrl + Shift + A', 'Instant Answer (Screen + Voice)'],
                     ['Ctrl + Shift + S', 'Stealth Screenshot Context'],
                     ['Ctrl + Shift + C', 'Catch Me Up (Last 2 Mins)'],
                     ['Ctrl + Shift + P', 'Pause / Resume Listening'],

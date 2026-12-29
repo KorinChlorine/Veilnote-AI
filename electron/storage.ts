@@ -12,7 +12,7 @@ import { DEFAULT_SETTINGS, EFFICIENCY_PRESETS } from '../shared/tokenOptimizer';
 
 const PROVIDERS: ProviderId[] = ['gemini', 'openai', 'groq', 'anthropic', 'custom'];
 
-function getDataRoot(): string {
+export function getDataRoot(): string {
   const dir = path.join(app.getPath('userData'), 'veilnote-data');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
@@ -76,10 +76,24 @@ export function loadSettings(): AppSettings {
         needsSave = true;
       }
 
+      // Upgrade legacy hardcoded 'en' input language to 'auto' (multilingual) and 16kbps to crisp 32kbps
+      let migratedLanguage = raw.language;
+      if (raw.language === 'en' && !raw.outputLanguage) {
+        migratedLanguage = 'auto';
+        needsSave = true;
+      }
+      let migratedBitrate = raw.audioBitrateKbps;
+      if (raw.audioBitrateKbps === 16) {
+        migratedBitrate = 32;
+        needsSave = true;
+      }
+
       const loaded: AppSettings = {
         ...DEFAULT_SETTINGS,
         ...raw,
         ...(migratedModel ? { llmModel: migratedModel } : {}),
+        ...(migratedLanguage ? { language: migratedLanguage } : {}),
+        ...(migratedBitrate ? { audioBitrateKbps: migratedBitrate } : {}),
         stealth: {
           ...DEFAULT_SETTINGS.stealth,
           ...(raw.stealth ?? {}),

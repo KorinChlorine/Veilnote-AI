@@ -12,6 +12,7 @@ await build({
   entryPoints: [
     path.join(root, 'shared/tokenOptimizer.ts'),
     path.join(root, 'shared/markdownBuilder.ts'),
+    path.join(root, 'shared/languageUtils.ts'),
   ],
   outdir: path.join(root, 'tests/.compiled'),
   outExtension: { '.js': '.mjs' },
@@ -25,6 +26,9 @@ const optimizer = await import(
 );
 const mdBuilder = await import(
   pathToFileURL(path.join(root, 'tests/.compiled/markdownBuilder.mjs')).href
+);
+const langUtils = await import(
+  pathToFileURL(path.join(root, 'tests/.compiled/languageUtils.mjs')).href
 );
 
 test('compressTranscriptDelta strips fillers and stutters while preserving key data', () => {
@@ -148,8 +152,72 @@ test('extractActionTasks and appendActionTaskToMarkdown parse and append tasks c
   assert.ok(recent.some((b) => b.includes('Send final mockups')));
 });
 
-test('EFFICIENCY_PRESETS default to unlimited tokenBudgetCap (user-controlled stop)', () => {
+test('EFFICIENCY_PRESETS default to unlimited tokenBudgetCap and include high-realtime', () => {
   assert.equal(optimizer.EFFICIENCY_PRESETS['ultra-lite'].tokenBudgetCap, 0);
   assert.equal(optimizer.EFFICIENCY_PRESETS['balanced'].tokenBudgetCap, 0);
   assert.equal(optimizer.EFFICIENCY_PRESETS['detailed'].tokenBudgetCap, 0);
+  assert.equal(optimizer.EFFICIENCY_PRESETS['high-realtime'].tokenBudgetCap, 0);
+  assert.equal(optimizer.EFFICIENCY_PRESETS['high-realtime'].liveScreenWatch, true);
+  assert.ok(optimizer.EFFICIENCY_PRESETS['high-realtime'].chunkDurationSec <= 8);
+});
+
+test('multilingual detection and Unicode meaningfulness work for Taglish, Japanese, Spanish, and Korean', () => {
+  const taglish = 'Kailangan natin i-deploy yung API update bukas nang 5 PM kasi may client demo.';
+  assert.equal(langUtils.detectTextLanguage(taglish).name, 'Taglish');
+  assert.equal(optimizer.evaluateMeaningfulness(taglish, 6).pass, true);
+
+  const japanese = '明日のリリース前にAPIのレイテンシを100ms以下にする必要があります。';
+  assert.equal(langUtils.detectTextLanguage(japanese).code, 'ja');
+  assert.equal(optimizer.evaluateMeaningfulness(japanese, 6).pass, true);
+
+  const spanish = 'Necesitamos aprobar el presupuesto del tercer trimestre antes del viernes.';
+  assert.equal(langUtils.detectTextLanguage(spanish).code, 'es');
+  assert.equal(optimizer.evaluateMeaningfulness(spanish, 6).pass, true);
+
+  const korean = '이번 금요일까지 로그인 보안 패치를 완료해야 합니다.';
+  assert.equal(langUtils.detectTextLanguage(korean).code, 'ko');
+  assert.equal(optimizer.evaluateMeaningfulness(korean, 6).pass, true);
+});
+
+test('isLikelySttHallucination blocks classic silence hallucinations and repetition loops', () => {
+  assert.equal(langUtils.isLikelySttHallucination('Thank you for watching.'), true);
+  assert.equal(langUtils.isLikelySttHallucination('Please subscribe!'), true);
+  assert.equal(langUtils.isLikelySttHallucination('ご視聴ありがとうございました'), true);
+  assert.equal(langUtils.isLikelySttHallucination('you you you you you you you'), true);
+  assert.equal(langUtils.isLikelySttHallucination('[music]'), true);
+  assert.equal(
+    langUtils.isLikelySttHallucination('Can you explain time complexity of binary search?'),
+    false
+  );
+  assert.equal(optimizer.evaluateMeaningfulness('Thank you for watching.', 3).pass, false);
+});
+
+test('interview-qa note template routes questions and answers to proper sections', () => {
+  const md = mdBuilder.createInitialMarkdown(
+    'Backend Interview',
+    'interview',
+    '2026-12-29T10:00:00.000Z',
+    'interview-qa'
+  );
+  const updated = mdBuilder.appendDeltaToMarkdown(
+    md,
+    {
+      skip: false,
+      topic: 'System Design',
+      points: ['Use Redis sorted sets for sliding-window rate limiting'],
+      actions: [],
+      decisions: [],
+      questions: ['How would you design a distributed rate limiter?'],
+      digest: 'Rate limiter design',
+      inputTokens: 100,
+      outputTokens: 50,
+      savedTokensEstimate: 80,
+      estimatedCostUsd: 0.00003,
+    },
+    '02:15',
+    'Meeting'
+  );
+  assert.ok(updated.includes('## Questions Asked'));
+  assert.ok(updated.includes('How would you design a distributed rate limiter?'));
+  assert.ok(updated.includes('**System Design:** Use Redis sorted sets'));
 });

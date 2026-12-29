@@ -1,46 +1,60 @@
-# VeilNote — Stealth Glassmorphism AI Meeting Assistant
+# VeilNote — Stealth Glassmorphism AI Meeting & Interview Assistant
 
-VeilNote is a lightweight, meeting-ready Windows desktop app with a modern frosted-glass UI that listens to live meetings and recordings, extracts important points into clean Markdown, exports styled PDF reports, captures invisible screen context, and stays **completely hidden from screen sharing**.
+VeilNote is a lightweight, standalone Windows desktop app with a translucent obsidian frosted-glass UI that listens to live meetings and interviews, streams real-time multilingual voice transcripts, watches screen context automatically, writes grounded Markdown notes, exports publication-grade PDF/Word reports, and stays **completely invisible during screen sharing**.
 
-## Key Features
+## Download (Windows 10 / 11 x64)
+
+Grab the latest standalone build from **[GitHub Releases](https://github.com/KorinChlorine/Veilnote-AI/releases)**:
+- **`VeilNote-Setup-1.0.0.exe`** — Standard Windows Installer (Start Menu + Desktop shortcut + uninstaller)
+- **`VeilNote-Portable-1.0.0.exe`** — Standalone zero-install portable executable
+
+---
+
+## Core Highlights
 
 ### 1. Meeting-Ready Stealth (Invisible During Screen Sharing)
-- **Windows Capture Exclusion (`WDA_EXCLUDEFROMCAPTURE`)**: Enforced on startup and verified at the OS level via `GetWindowDisplayAffinity` so VeilNote is invisible in Zoom, Microsoft Teams, Google Meet, Discord, OBS, and screen recordings.
-- **Hide from Taskbar & Alt+Tab**: Optional stealth taskbar mode accessible via system tray or `Ctrl+Shift+H`.
-- **Ghost Click-Through Mode (`Ctrl+Shift+G`)**: Interact with windows right behind VeilNote without moving it.
-- **Compact Floating HUD Mode**: Shrinks the interface into a translucent capsule pill bar floating unobtrusively at the top of your screen.
-- **Live Glass Opacity Slider** & **Always-on-Top Pin**.
+- **Native Windows Capture Exclusion (`WDA_EXCLUDEFROMCAPTURE`)**: Verified at the OS level via `GetWindowDisplayAffinity`, making VeilNote completely invisible in Zoom, Microsoft Teams, Google Meet, Discord, OBS, and screen captures.
+- **Ghost Click-Through Mode (`Ctrl+Shift+G`)**, **Panic Hide/Show (`Ctrl+Shift+H`)**, **Hide from Taskbar & Alt+Tab**, **Always on Top**, **Compact Floating HUD** (with live Notes Peek), and **3 Black Glass Transparency Modes** (`Smoke`, `Obsidian`, `Matte`).
 
-### 2. Ultra-Low-Token AI Architecture
-- **Real-Time Voice Activity Detection (VAD)**: Monitors human speech frequency bands (250Hz–3600Hz) locally; silent windows are dropped completely (**0 tokens spent**).
-- **16 kbps Opus Audio Compression**: Sends ultra-compact mono speech batches only when speech occurs and endpoints naturally.
-- **Single-Pass Gemini Native Audio** (or **Groq Whisper Turbo + Local Filler Compression + Importance Gate**): Strips fillers (`um`, `uh`, `you know`, stutters) and skips low-information small talk before calling your LLM.
-- **O(1) Rolling Context Digest**: Never re-sends the full meeting transcript — keeps context capped at ~95–150 words so a 2-hour meeting costs nearly the same per chunk as minute 1.
-- **Compact JSON Delta Schema & Vision Optimization**: Downscales screenshots (`960px` JPEG) with perceptual hash deduplication so unchanged slides cost **0 tokens**.
-- **Live Token Efficiency Dashboard**: Real-time input/output token count, estimated % saved, USD cost tracker, and optional session budget cap.
+### 2. Grounded Anti-Hallucination & Multilingual Note-Taking
+- **180+ Language Detection (`franc-min`) + Bilingual Code-Switching**: Natively understands **English, Tagalog / Taglish, Spanish, Japanese, Korean, Chinese, French, German, Hindi, Indonesian, Vietnamese, Arabic**, and mixed meetings — with independent **Spoken Input Language** (`Auto-Detect`) and **Output Notes Language** (`Match Spoken` or live translate to English/any language).
+- **Studio Speech Pipeline**: Built-in Web Audio 85Hz high-pass filter, speech dynamics compressor, 32 kbps Opus clarity, 5-second pre-speech silence resets, and STT hallucination filtering (`"Thank you for watching"`, noise loops, etc.).
+- **5 Note Structure Templates**: Structured Executive, Interview Q&A Tracker, Cornell Study Notes, Chronological Timeline, and Engineering Tech Spec.
+- **Grounded `Note Tools` Suite**: 1-click **Fact-Check & Remove Hallucinations**, **Translate Full Notes**, **Enrich from Transcript**, **Condense to 1-Page Brief**, **Study Flashcards / Q&A**, **Key Terms Glossary**, **Topic Chapter Breaks**, and **Undo History**.
 
-### 3. Multi-Provider Encrypted API Key Vault
-- Supports **Google Gemini** (`gemini-3.5-flash-lite`, `gemini-3.5-flash`), **Groq** (`whisper-large-v3-turbo` + Llama), **OpenAI** (`gpt-4.1-nano`, `gpt-4o-mini`, Whisper), **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints (OpenRouter, Ollama, LM Studio).
-- Keys are encrypted locally at rest via Windows DPAPI (`safeStorage`).
+### 3. High · Live Interview Mode (Instant Screen + Real-Time Voice)
+- **7-Second Real-Time Voice Transcripts** with **Split Live View** (live scrolling verbatim speech side-by-side with structured Markdown notes).
+- **Auto Live Screen Watch**: Silently watches your monitor every 6 seconds — spends **0 tokens** when unchanged, and updates AI context automatically when a new slide, coding prompt, or diagram appears.
+- **Instant Live Answer (`Ctrl+Shift+A` / `Answer Now`)**: Combines a fresh stealth screenshot + last 90 seconds of live voice transcript + your **About Me** profile for an instant structured answer (Direct Answer, Key Points, Code/Example, and Smart Follow-Up).
 
-### 4. Visual Screen Context, Copilot & PDF Export
-- **Snap Screen (`Ctrl+Shift+S`)**: Invisibly captures your active monitor or chosen window (excluding VeilNote itself), extracts slide/chart/code takeaways, and injects them directly into your live Markdown notes and rolling AI context.
-- **Live Meeting Copilot**: Ask questions about what was discussed or shown on screen using compact context.
-- **Live Markdown + Interactive Checkboxes + Vector PDF Export**: Generates clean, light-themed, publication-ready PDFs with headers, metadata, formatted checklists, and optional embedded screenshots.
-- **Audio Recording & File Import**: Records full meetings locally for replay, and lets you import existing `.mp3/.wav/.m4a/.webm` recordings for instant Markdown summarization.
+### 4. Ultra-Low-Token BYOK Architecture & Multi-Format Export
+- **Bring Your Own Key (Encrypted via Windows DPAPI)**: Supports **Google Gemini** (`gemini-3.5-flash-lite` / `gemini-3.5-flash` with live model fetching and automatic 503 failover), **Groq**, **OpenAI**, **Anthropic Claude**, and **Custom OpenAI-Compatible** endpoints (OpenRouter, Ollama, LM Studio).
+- **User-Controlled Unlimited Sessions**: Default `0` (Unlimited) — VeilNote never stops summarizing mid-meeting unless you click Stop, with an optional soft checkpoint reminder up to 2M tokens.
+- **Pre-Meeting Goals & Agenda Tracker**, **Action Items (`Tasks`) Board**, **Catch Me Up (`Ctrl+Shift+C`)**, **What to Say Wingman**, **About Me Personalization**, **Meeting Library**, and **Audio Recording Import**.
+- **One-Click Exports**: Executive/Compact **PDF** (with optional screenshots & transcript appendix), **Markdown (`.md`)**, **Word (`.doc`)**, **Plain Text (`.txt`)**, and **JSON Backup (`.json`)**.
 
-## Quick Start
+---
+
+## Global Hotkeys
+| Shortcut | Action |
+|---|---|
+| `Ctrl + Shift + H` | Panic Hide / Show VeilNote |
+| `Ctrl + Shift + A` | Instant Answer (Live Screen + Voice) |
+| `Ctrl + Shift + S` | Stealth Screenshot Context |
+| `Ctrl + Shift + C` | Catch Me Up (Last 2 Minutes) |
+| `Ctrl + Shift + P` | Pause / Resume Listening |
+| `Ctrl + Shift + G` | Toggle Ghost Click-Through Mode |
+| `Ctrl + Shift + M` | Bookmark Important Moment |
+| `Ctrl + F` | Search Notes, Tasks & Transcript |
+| `Ctrl + /` | Shortcuts & System Readiness Check |
+
+---
+
+## Development & Building from Source
 
 ```bash
 npm install
-npm run start
+npm run start       # Build and launch locally
+npm run test        # Run unit test suite
+npm run dist:win    # Build Windows Setup .exe & Portable .exe into release/
 ```
-
-Or double-click **`Launch VeilNote.bat`** after building.
-
-## Global Hotkeys
-- `Ctrl + Shift + H` — Panic Hide / Show VeilNote
-- `Ctrl + Shift + S` — Stealth Screenshot Context
-- `Ctrl + Shift + P` — Pause / Resume Listening
-- `Ctrl + Shift + G` — Toggle Ghost Click-Through Mode
-- `Ctrl + Shift + M` — Bookmark Current Moment

@@ -7,6 +7,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  safeStorage,
   screen,
   session,
   shell,
@@ -32,6 +33,7 @@ import { buildPrintablePdfHtml } from '../shared/markdownBuilder';
 import {
   deleteMeetingSession,
   getApiKeyStatusMap,
+  getDataRoot,
   getScreenshotsDir,
   listMeetingSummaries,
   loadMeetingSession,
@@ -44,16 +46,20 @@ import {
 import {
   analyzeScreenshotWithAi,
   askCopilotWithAi,
+  auditNotesAgainstTranscriptWithAi,
   catchUpRecentWithAi,
   finalizeMeetingNotesWithAi,
   generateFollowUpWithAi,
   generateSmartTitleWithAi,
+  instantInterviewAnswerWithAi,
   listGeminiModels,
   processAudioChunkWithAi,
   processTextDeltaWithAi,
+  refineNotesWithAi,
   suggestSmartRepliesWithAi,
   summarizeImportedAudioFile,
   testProviderConnection,
+  translateNotesWithAi,
 } from './aiService';
 import {
   getWindowsBuildNumber,
@@ -74,11 +80,29 @@ const COMPACT_HUD_WIDTH = 580;
 const COMPACT_HUD_HEIGHT = 74;
 const COMPACT_HUD_PEEK_HEIGHT = 278;
 
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '../build/icon.ico'),
+    path.join(__dirname, '../build/icon.png'),
+    path.join(process.resourcesPath || '', 'icon.ico'),
+    path.join(process.resourcesPath || '', 'icon.png'),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
 function createTrayIcon() {
-  // Crisp minimalist monochrome frosted-white 16x16 tray icon (zero blue)
+  const iconPath = resolveAppIconPath();
+  if (iconPath) {
+    const img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  }
+  // Fallback minimalist monochrome frosted-white 16x16 tray icon
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <rect x="2" y="2" width="28" height="28" rx="9" fill="#ffffff" stroke="#18181b" stroke-width="2.2"/>
-    <path d="M10 11 L16 22 L22 11" fill="none" stroke="#18181b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="2" y="2" width="28" height="28" rx="9" fill="#0b0b0e" stroke="#ffffff" stroke-width="2.2"/>
+    <path d="M10 11 L16 22 L22 11" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>`;
   return nativeImage
     .createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`)
@@ -240,6 +264,7 @@ function registerGlobalHotkeys() {
   const bindings: Array<{ accelerator: string; action: HotkeyAction; label: string }> = [
     { accelerator: 'CommandOrControl+Shift+H', action: 'toggle-hide', label: 'Ctrl+Shift+H: Hide/Show' },
     { accelerator: 'CommandOrControl+Shift+S', action: 'capture-screenshot', label: 'Ctrl+Shift+S: Screenshot Context' },
+    { accelerator: 'CommandOrControl+Shift+A', action: 'instant-answer', label: 'Ctrl+Shift+A: Instant Screen + Voice Answer' },
     { accelerator: 'CommandOrControl+Shift+P', action: 'toggle-pause', label: 'Ctrl+Shift+P: Pause/Resume' },
     { accelerator: 'CommandOrControl+Shift+G', action: 'toggle-ghost', label: 'Ctrl+Shift+G: Click-Through Ghost' },
     { accelerator: 'CommandOrControl+Shift+M', action: 'add-bookmark', label: 'Ctrl+Shift+M: Bookmark Moment' },
@@ -320,6 +345,7 @@ function createMainWindow() {
     resizable: true,
     show: false,
     title: 'VeilNote',
+    icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -623,6 +649,85 @@ function setupIpcHandlers() {
     processTextDeltaWithAi({ settings: currentSettings, ...payload })
   );
 
+  ipcMain.handle(
+    'ai:instant-answer',
+    async (
+      _e,
+      payload: {
+        meetingId: string;
+        sourceId?: string;
+        captureFreshScreen: boolean;
+        rollingDigest: string;
+        recentTranscript: string;
+        lastScreenshotDataUrl?: string;
+        mode: MeetingMode;
+        customQuestion?: string;
+      }
+    ) => {
+      let imageBase64: string | undefined;
+
+      if (payload.captureFreshScreen) {
+        try {
+          if (mainWindow && !mainWindow.isDestroyed() && currentSettings.stealth.contentProtection) {
+            mainWindow.setContentProtection(true);
+          }
+          const primary = screen.getPrimaryDisplay();
+          const captureW = Math.min(1920, Math.max(1280, Math.round(primary.size.width * primary.scaleFactor)));
+          const captureH = Math.min(1080, Math.max(720, Math.round(primary.size.height * primary.scaleFactor)));
+          const sources = await desktopCapturer.getSources({
+            types: payload.sourceId?.startsWith('window:') ? ['window', 'screen'] : ['screen', 'window'],
+            thumbnailSize: { width: captureW, height: captureH },
+          });
+          const chosen =
+            (payload.sourceId ? sources.find((s) => s.id === payload.sourceId) : undefined) ||
+            sources.find((s) => s.id.startsWith('screen:')) ||
+            sources[0];
+
+          if (chosen && !chosen.thumbnail.isEmpty()) {
+            const maxW = Math.max(1280, currentSettings.efficiency.screenshotMaxWidth || 1280);
+            const resized =
+              chosen.thumbnail.getSize().width > maxW
+                ? chosen.thumbnail.resize({ width: maxW, quality: 'good' })
+                : chosen.thumbnail;
+            imageBase64 = resized.toJPEG(Math.max(76, currentSettings.efficiency.screenshotJpegQuality || 78)).toString('base64');
+          }
+        } catch {
+          // fallback to last screenshot if fresh capture fails
+        }
+      }
+
+      if (!imageBase64 && payload.lastScreenshotDataUrl) {
+        imageBase64 = payload.lastScreenshotDataUrl.replace(/^data:image\/\w+;base64,/, '');
+      }
+
+      const result = await instantInterviewAnswerWithAi({
+        settings: currentSettings,
+        rollingDigest: payload.rollingDigest,
+        recentTranscript: payload.recentTranscript,
+        imageBase64,
+        mode: payload.mode,
+        customQuestion: payload.customQuestion,
+      });
+
+      return {
+        ...result,
+        screenshotUsed: Boolean(imageBase64),
+      };
+    }
+  );
+
+  ipcMain.handle('ai:audit-notes', (_e, payload) =>
+    auditNotesAgainstTranscriptWithAi({ settings: currentSettings, ...payload })
+  );
+
+  ipcMain.handle('ai:translate-notes', (_e, payload) =>
+    translateNotesWithAi({ settings: currentSettings, ...payload })
+  );
+
+  ipcMain.handle('ai:refine-notes', (_e, payload) =>
+    refineNotesWithAi({ settings: currentSettings, ...payload })
+  );
+
   ipcMain.handle('ai:catch-up', (_e, payload) =>
     catchUpRecentWithAi({ settings: currentSettings, ...payload })
   );
@@ -847,6 +952,42 @@ function setupIpcHandlers() {
     if (filePath && fs.existsSync(filePath)) {
       shell.showItemInFolder(filePath);
     }
+  });
+
+  ipcMain.handle('system:diagnostics', async () => {
+    const wda = mainWindow
+      ? await verifyWindowsDisplayAffinity(mainWindow)
+      : { protected: false, wdaAffinity: 0, osBuild: getWindowsBuildNumber(), message: '' };
+    const displays = screen.getAllDisplays();
+    let launchAtLogin = false;
+    try {
+      launchAtLogin = app.getLoginItemSettings().openAtLogin;
+    } catch {
+      launchAtLogin = false;
+    }
+    return {
+      appVersion: app.getVersion(),
+      osBuild: wda.osBuild,
+      wdaProtected: wda.protected,
+      wdaAffinity: wda.wdaAffinity,
+      vaultEncrypted: safeStorage.isEncryptionAvailable(),
+      displayCount: displays.length,
+      launchAtLogin,
+      dataDir: getDataRoot(),
+    };
+  });
+
+  ipcMain.handle('system:set-launch-at-login', (_e, enabled: boolean) => {
+    try {
+      app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+      return app.getLoginItemSettings().openAtLogin;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('system:open-data-folder', async () => {
+    await shell.openPath(getDataRoot());
   });
 }
 

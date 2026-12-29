@@ -6,32 +6,39 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  Columns2,
   Copy,
   Download,
   FileDown,
   FileText,
   FolderOpen,
+  Globe,
   Headphones,
   History,
   Image as ImageIcon,
   KeyRound,
+  Languages,
   Library,
   Loader2,
   Mail,
   MessageSquareQuote,
   Mic,
   MicOff,
+  Monitor,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
   Plus,
   Radio,
+  RotateCcw,
   Search,
   Send,
   Settings,
+  ShieldCheck,
   Sparkles,
   Square,
+  Target,
   Upload,
   Users,
   Volume2,
@@ -45,10 +52,12 @@ import type {
   AppSettings,
   ChunkActivityLog,
   DisplaySource,
+  EfficiencyPreset,
   HotkeyAction,
   MeetingMode,
   MeetingSession,
   MeetingSummaryCard,
+  NoteTemplate,
   ProviderId,
   ScreenshotEntry,
   StealthSettings,
@@ -56,10 +65,13 @@ import type {
 } from '../shared/types';
 import {
   DEFAULT_SETTINGS,
+  EFFICIENCY_PRESETS,
   EMPTY_TOKEN_STATS,
   formatDuration,
   MEETING_MODE_META,
+  NOTE_TEMPLATE_META,
 } from '../shared/tokenOptimizer';
+import { INPUT_LANGUAGES, OUTPUT_LANGUAGES } from '../shared/languageUtils';
 import {
   appendActionTaskToMarkdown,
   appendBookmarkToMarkdown,
@@ -77,11 +89,14 @@ import { MarkdownViewer } from './components/MarkdownViewer';
 import { CopilotDrawer } from './components/CopilotDrawer';
 import { LibraryView } from './components/LibraryView';
 import { SettingsModal } from './components/SettingsModal';
+import { OnboardingModal } from './components/OnboardingModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 
 function makeNewSession(
   mode: MeetingMode = 'general',
   defaultAttendees = '',
-  customGlossary = ''
+  customGlossary = '',
+  noteTemplate: NoteTemplate = 'structured'
 ): MeetingSession {
   const now = new Date();
   const id = `mtg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -93,10 +108,11 @@ function makeNewSession(
     updatedAt: now.toISOString(),
     durationSec: 0,
     mode,
+    noteTemplate,
     status: 'idle',
     attendees: defaultAttendees,
     glossary: customGlossary,
-    markdown: createInitialMarkdown(title, mode, now.toISOString()),
+    markdown: createInitialMarkdown(title, mode, now.toISOString(), noteTemplate),
     rollingDigest: '',
     transcripts: [],
     screenshots: [],
@@ -159,6 +175,10 @@ export default function App() {
   >('preview');
   const [showRightDrawer, setShowRightDrawer] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showAgendaPopover, setShowAgendaPopover] = useState(false);
+  const [newAgendaText, setNewAgendaText] = useState('');
 
   const [session, setSession] = useState<MeetingSession>(() => makeNewSession('general'));
   const [meetingsList, setMeetingsList] = useState<MeetingSummaryCard[]>([]);
@@ -182,6 +202,14 @@ export default function App() {
   const [isCatchingUp, setIsCatchingUp] = useState(false);
   const [isSuggestingReply, setIsSuggestingReply] = useState(false);
   const [isNamingTitle, setIsNamingTitle] = useState(false);
+  const [isInstantAnswering, setIsInstantAnswering] = useState(false);
+  const [isAuditingNotes, setIsAuditingNotes] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [isRefining, setIsRefining] = useState(false);
+
+  // Live split transcript & undo snapshots
+  const [splitLiveTranscript, setSplitLiveTranscript] = useState(false);
+  const [markdownHistory, setMarkdownHistory] = useState<string[]>([]);
 
   // Soft token checkpoint (NEVER auto-stops — user decides!)
   const [checkpointDismissedAt, setCheckpointDismissedAt] = useState<number>(0);
@@ -190,12 +218,15 @@ export default function App() {
   const [showSourcePicker, setShowSourcePicker] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showContextPopover, setShowContextPopover] = useState(false);
+  const [showNoteTools, setShowNoteTools] = useState(false);
+  const [showLangPopover, setShowLangPopover] = useState(false);
+  const [translateTargetLang, setTranslateTargetLang] = useState('en');
   const [displaySources, setDisplaySources] = useState<DisplaySource[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
   const [screenshotHint, setScreenshotHint] = useState('');
   const [lightboxShot, setLightboxShot] = useState<ScreenshotEntry | null>(null);
 
-  // Catch-up & Smart Replies overlays
+  // Catch-up, Smart Replies & Instant Interview Answer overlays
   const [catchUpOverlay, setCatchUpOverlay] = useState<{
     oneLiner: string;
     bullets: string[];
@@ -203,6 +234,14 @@ export default function App() {
   const [replyOverlay, setReplyOverlay] = useState<Array<{ label: string; text: string }> | null>(
     null
   );
+  const [instantAnswerOverlay, setInstantAnswerOverlay] = useState<{
+    detectedQuestion: string;
+    directAnswer: string;
+    keyPoints: string[];
+    codeOrExample?: string;
+    followUp?: string;
+    screenshotUsed: boolean;
+  } | null>(null);
 
   // Search, Tasks board, Quick note, PDF options
   const [searchQuery, setSearchQuery] = useState('');
@@ -297,12 +336,15 @@ export default function App() {
     [refreshMeetings]
   );
 
-  // Boot load & keyboard shortcut Ctrl+F
+  // Boot load & keyboard shortcuts Ctrl+F and Ctrl+/
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setShowSearchBar((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '/') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -325,9 +367,14 @@ export default function App() {
       setKeyStatus(loadedKeys);
       setStealth(loadedStealth);
       setMeetingsList(savedMeetings);
+      const anyKey = Object.values(loadedKeys).some((v) => v.configured);
+      if (!anyKey && !loadedSettings.onboardingCompleted) {
+        setShowOnboarding(true);
+      }
       setSession((prev) => ({
         ...prev,
         mode: loadedSettings.defaultMode || 'general',
+        noteTemplate: loadedSettings.noteTemplate || 'structured',
         attendees: prev.attendees || loadedSettings.defaultAttendees || '',
         glossary: prev.glossary || loadedSettings.customGlossary || '',
       }));
@@ -346,6 +393,8 @@ export default function App() {
         handleQuickBookmarkRef.current();
       } else if (action === 'catch-up') {
         void handleCatchUpRef.current();
+      } else if (action === 'instant-answer') {
+        void handleInstantAnswerRef.current();
       }
     });
 
@@ -368,6 +417,23 @@ export default function App() {
     }, 1000);
     return () => window.clearInterval(interval);
   }, [isRecording, isPaused]);
+
+  // Auto Live Screen Watch loop (active in High · Live Interview mode or when toggled ON)
+  // Perceptual dedupe guarantees 0 tokens are spent when the screen hasn't changed!
+  useEffect(() => {
+    if (!isRecording || isPaused || !settings.efficiency.liveScreenWatch || !hasAnyApiKey) return;
+    const sec = Math.max(4, Math.min(30, settings.efficiency.liveScreenIntervalSec || 6));
+    const timer = window.setInterval(() => {
+      void handleCaptureScreenRef.current(undefined, true);
+    }, sec * 1000);
+    return () => window.clearInterval(timer);
+  }, [
+    isRecording,
+    isPaused,
+    settings.efficiency.liveScreenWatch,
+    settings.efficiency.liveScreenIntervalSec,
+    hasAnyApiKey,
+  ]);
 
   // Debounced auto-save
   useEffect(() => {
@@ -451,6 +517,7 @@ export default function App() {
           elapsedLabel,
           attendees: cur.attendees,
           glossary: cur.glossary,
+          noteTemplate: cur.noteTemplate ?? settingsRef.current.noteTemplate,
         });
 
         setSession((prev) => {
@@ -466,13 +533,14 @@ export default function App() {
                     text: res.transcript.trim(),
                     compressedText: res.transcript.trim(),
                     durationSec: chunk.durationSec,
+                    detectedLang: res.detectedLang,
                   },
                 ]
               : prev.transcripts;
 
           const nextMarkdown = res.skip
             ? prev.markdown
-            : appendDeltaToMarkdown(prev.markdown, res, elapsedLabel);
+            : appendDeltaToMarkdown(prev.markdown, res, elapsedLabel, chunk.speakerHint);
 
           const nextStats = {
             ...prev.tokenStats,
@@ -660,18 +728,20 @@ export default function App() {
   }, [showSourcePicker]);
 
   const handleCaptureScreen = useCallback(
-    async (overrideSourceId?: string) => {
+    async (overrideSourceId?: string, silentAutoWatch = false) => {
       if (isCapturingScreen) return;
       if (!hasAnyApiKey) {
-        pushToast('Configure an API key in Settings to analyze screenshots with AI.', 'error', {
-          label: 'Open Settings',
-          onClick: () => setShowSettings(true),
-        });
+        if (!silentAutoWatch) {
+          pushToast('Configure an API key in Settings to analyze screenshots with AI.', 'error', {
+            label: 'Open Settings',
+            onClick: () => setShowSettings(true),
+          });
+        }
         return;
       }
 
       setIsCapturingScreen(true);
-      setShowSourcePicker(false);
+      if (!silentAutoWatch) setShowSourcePicker(false);
       const cur = sessionRef.current;
       const lastHash = cur.screenshots[cur.screenshots.length - 1]?.hash;
 
@@ -679,17 +749,17 @@ export default function App() {
         const res = await window.veilnote.captureStealthScreenshot({
           meetingId: cur.id,
           sourceId: overrideSourceId ?? (selectedSourceId || undefined),
-          promptHint: screenshotHint.trim() || undefined,
+          promptHint: silentAutoWatch ? undefined : screenshotHint.trim() || undefined,
           rollingDigest: cur.rollingDigest,
           elapsedSec: cur.durationSec,
           mode: cur.mode,
           lastHash,
         });
 
-        setScreenshotHint('');
+        if (!silentAutoWatch) setScreenshotHint('');
 
         if (res.error) {
-          pushToast(res.error, 'error');
+          if (!silentAutoWatch) pushToast(res.error, 'error');
           pushActivity({ type: 'error', message: `Screenshot failed: ${res.error}` });
           return;
         }
@@ -703,12 +773,14 @@ export default function App() {
               savedTokensEstimate: prev.tokenStats.savedTokensEstimate + res.savedTokensEstimate,
             },
           }));
-          pushToast('Screen unchanged since last snap — skipped to save tokens!', 'info');
-          pushActivity({
-            type: 'skip-duplicate',
-            message: 'Duplicate screen detected — 0 tokens used',
-            tokensSaved: res.savedTokensEstimate,
-          });
+          if (!silentAutoWatch) {
+            pushToast('Screen unchanged since last snap — skipped to save tokens!', 'info');
+            pushActivity({
+              type: 'skip-duplicate',
+              message: 'Duplicate screen detected — 0 tokens used',
+              tokensSaved: res.savedTokensEstimate,
+            });
+          }
           return;
         }
 
@@ -733,11 +805,14 @@ export default function App() {
 
           pushActivity({
             type: 'screenshot',
-            message: `Visual context captured: ${entry.title} (${Math.round(entry.byteSize / 1024)} KB)`,
+            message: `${silentAutoWatch ? 'Live Watch' : 'Captured'} screen: ${entry.title} (${Math.round(entry.byteSize / 1024)} KB)`,
             tokensUsed: entry.tokensUsed,
             tokensSaved: res.savedTokensEstimate,
           });
-          pushToast(`Captured "${entry.title}" (${entry.tokensUsed} tok)`, 'success');
+          pushToast(
+            `${silentAutoWatch ? 'Screen updated' : 'Captured'}: "${entry.title}" (${entry.tokensUsed} tok)`,
+            'success'
+          );
         }
       } finally {
         setIsCapturingScreen(false);
@@ -745,6 +820,252 @@ export default function App() {
     },
     [hasAnyApiKey, isCapturingScreen, pushActivity, pushToast, screenshotHint, selectedSourceId]
   );
+
+  // Instant Interview Answer (Live Screen + Real-Time Voice Transcript -> Immediate Structured Answer!)
+  const handleInstantAnswer = useCallback(async () => {
+    if (isInstantAnswering) return;
+    if (!hasAnyApiKey) {
+      pushToast('Add an API key in Settings to use Instant Answer.', 'error');
+      return;
+    }
+    setIsInstantAnswering(true);
+    try {
+      const cur = sessionRef.current;
+      const recentTranscript = cur.transcripts
+        .slice(-10)
+        .map(
+          (t) =>
+            `[${formatDuration(t.elapsedSec)} ${t.speaker}${t.detectedLang ? `/${t.detectedLang}` : ''}] ${t.compressedText}`
+        )
+        .join('\n');
+      const lastShot = cur.screenshots[cur.screenshots.length - 1];
+
+      const res = await window.veilnote.instantInterviewAnswer({
+        meetingId: cur.id,
+        sourceId: selectedSourceId || undefined,
+        captureFreshScreen: true,
+        rollingDigest: cur.rollingDigest,
+        recentTranscript: recentTranscript || cur.markdown.slice(-1600),
+        lastScreenshotDataUrl: lastShot?.dataUrl,
+        mode: cur.mode,
+      });
+
+      setInstantAnswerOverlay({
+        detectedQuestion: res.detectedQuestion,
+        directAnswer: res.directAnswer,
+        keyPoints: res.keyPoints,
+        codeOrExample: res.codeOrExample,
+        followUp: res.followUp,
+        screenshotUsed: res.screenshotUsed,
+      });
+
+      setSession((prev) => ({
+        ...prev,
+        tokenStats: {
+          ...prev.tokenStats,
+          inputTokens: prev.tokenStats.inputTokens + res.inputTokens,
+          outputTokens: prev.tokenStats.outputTokens + res.outputTokens,
+          apiCalls: prev.tokenStats.apiCalls + 1,
+          estimatedCostUsd: Number(
+            (prev.tokenStats.estimatedCostUsd + res.estimatedCostUsd).toFixed(6)
+          ),
+        },
+      }));
+      pushActivity({
+        type: 'copilot',
+        message: `Instant Answer generated${res.screenshotUsed ? ' (Live Screen + Voice)' : ' (Voice)'}`,
+        tokensUsed: res.inputTokens + res.outputTokens,
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setIsInstantAnswering(false);
+    }
+  }, [hasAnyApiKey, isInstantAnswering, pushActivity, pushToast, selectedSourceId]);
+
+  // Switch Efficiency / Interview Preset quickly from Left Rail
+  const handleQuickPresetSwitch = useCallback(
+    async (preset: EfficiencyPreset) => {
+      const next: AppSettings = {
+        ...settingsRef.current,
+        efficiency: {
+          ...EFFICIENCY_PRESETS[preset],
+          tokenBudgetCap: settingsRef.current.efficiency.tokenBudgetCap,
+        },
+      };
+      await handleSaveSettings(next);
+      if (preset === 'high-realtime') {
+        setSplitLiveTranscript(true);
+        setWorkspaceTab('preview');
+        pushToast(
+          'High · Live Interview mode ON: 7s real-time voice transcript + Live Screen Watch!',
+          'success'
+        );
+      } else {
+        pushToast(`Switched to ${preset} mode.`, 'info');
+      }
+    },
+    [handleSaveSettings, pushToast]
+  );
+
+  // Push Undo snapshot before major AI note rewrites
+  const pushUndoSnapshot = useCallback((currentMd: string) => {
+    setMarkdownHistory((prev) => [...prev.slice(-11), currentMd]);
+  }, []);
+
+  const handleUndoMarkdown = () => {
+    if (markdownHistory.length === 0) return;
+    const previous = markdownHistory[markdownHistory.length - 1];
+    setMarkdownHistory((prev) => prev.slice(0, -1));
+    setSession((prev) => ({ ...prev, markdown: previous }));
+    pushToast('Reverted to previous note version.', 'info');
+  };
+
+  // Fact-Check & Remove Hallucinations Audit
+  const handleAuditNotes = async () => {
+    if (isAuditingNotes) return;
+    if (!hasAnyApiKey) {
+      pushToast('Add an API key in Settings to run Fact-Check Audit.', 'error');
+      return;
+    }
+    setShowNoteTools(false);
+    setIsAuditingNotes(true);
+    try {
+      const cur = sessionRef.current;
+      pushUndoSnapshot(cur.markdown);
+      const res = await window.veilnote.auditNotesAgainstTranscript({
+        markdown: cur.markdown,
+        transcripts: cur.transcripts.map((t) => ({
+          elapsedSec: t.elapsedSec,
+          speaker: t.speaker,
+          text: t.compressedText,
+        })),
+        screenshots: cur.screenshots.map((s) => ({
+          elapsedSec: s.elapsedSec,
+          title: s.title,
+          summary: s.summary,
+        })),
+      });
+
+      setSession((prev) => ({
+        ...prev,
+        markdown: res.cleanedMarkdown,
+        tokenStats: {
+          ...prev.tokenStats,
+          inputTokens: prev.tokenStats.inputTokens + res.inputTokens,
+          outputTokens: prev.tokenStats.outputTokens + res.outputTokens,
+          apiCalls: prev.tokenStats.apiCalls + 1,
+          estimatedCostUsd: Number(
+            (prev.tokenStats.estimatedCostUsd + res.estimatedCostUsd).toFixed(6)
+          ),
+        },
+      }));
+      const removedMsg =
+        res.removedHallucinations.length > 0
+          ? `Removed ${res.removedHallucinations.length} unsupported item(s). ${res.summary}`
+          : `All notes verified against transcript! ${res.summary}`;
+      pushActivity({
+        type: 'finalize',
+        message: `Fact-Check Audit: ${removedMsg}`,
+        tokensUsed: res.inputTokens + res.outputTokens,
+      });
+      pushToast(removedMsg, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setIsAuditingNotes(false);
+    }
+  };
+
+  // Translate Entire Markdown Notes
+  const handleTranslateNotes = async (targetLang: string) => {
+    if (isTranslating) return;
+    if (!hasAnyApiKey) {
+      pushToast('Add an API key in Settings to translate notes.', 'error');
+      return;
+    }
+    setShowNoteTools(false);
+    setIsTranslating(true);
+    try {
+      const cur = sessionRef.current;
+      pushUndoSnapshot(cur.markdown);
+      const res = await window.veilnote.translateNotes({
+        markdown: cur.markdown,
+        targetLanguage: targetLang,
+      });
+      setSession((prev) => ({
+        ...prev,
+        markdown: res.markdown,
+        tokenStats: {
+          ...prev.tokenStats,
+          inputTokens: prev.tokenStats.inputTokens + res.inputTokens,
+          outputTokens: prev.tokenStats.outputTokens + res.outputTokens,
+          apiCalls: prev.tokenStats.apiCalls + 1,
+          estimatedCostUsd: Number(
+            (prev.tokenStats.estimatedCostUsd + res.estimatedCostUsd).toFixed(6)
+          ),
+        },
+      }));
+      pushToast(`Translated notes cleanly (Undo available in Note Tools).`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setIsTranslating(false);
+    }
+  };
+
+  // Refine Notes (Expand / Condense / Study Flashcards / Glossary)
+  const handleRefineNotes = async (action: 'expand' | 'condense' | 'flashcards' | 'glossary') => {
+    if (isRefining) return;
+    if (!hasAnyApiKey) {
+      pushToast('Add an API key in Settings to refine notes.', 'error');
+      return;
+    }
+    setShowNoteTools(false);
+    setIsRefining(true);
+    try {
+      const cur = sessionRef.current;
+      pushUndoSnapshot(cur.markdown);
+      const recentTranscript = cur.transcripts
+        .map((t) => `[${formatDuration(t.elapsedSec)} ${t.speaker}] ${t.compressedText}`)
+        .join('\n');
+      const res = await window.veilnote.refineNotes({
+        action,
+        markdown: cur.markdown,
+        recentTranscript,
+        mode: cur.mode,
+      });
+      setSession((prev) => ({
+        ...prev,
+        markdown: res.markdown,
+        tokenStats: {
+          ...prev.tokenStats,
+          inputTokens: prev.tokenStats.inputTokens + res.inputTokens,
+          outputTokens: prev.tokenStats.outputTokens + res.outputTokens,
+          apiCalls: prev.tokenStats.apiCalls + 1,
+          estimatedCostUsd: Number(
+            (prev.tokenStats.estimatedCostUsd + res.estimatedCostUsd).toFixed(6)
+          ),
+        },
+      }));
+      pushToast(`Notes updated (${action}) — Undo available anytime.`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setIsRefining(false);
+    }
+  };
+
+  const handleInsertChapterBreak = () => {
+    setShowNoteTools(false);
+    const label = formatDuration(session.durationSec);
+    setSession((prev) => ({
+      ...prev,
+      markdown: `${prev.markdown.trimEnd()}\n\n### Topic Chapter · \`[${label}]\`\n- `,
+    }));
+    setWorkspaceTab('edit');
+    pushToast(`Added topic chapter divider at ${label} (0 tokens).`, 'info');
+  };
 
   // Catch Me Up ("What Did I Miss?")
   const handleCatchUp = useCallback(async () => {
@@ -812,6 +1133,7 @@ export default function App() {
         rollingDigest: cur.rollingDigest,
         recentTranscript: recentTranscript || cur.markdown.slice(-1400),
         lastScreenshotSummary: lastShot ? `${lastShot.title}: ${lastShot.summary}` : undefined,
+        uncheckedAgenda: (cur.agendaItems || []).filter((g) => !g.done).map((g) => g.text),
         mode: cur.mode,
       });
 
@@ -909,6 +1231,8 @@ export default function App() {
   handleQuickBookmarkRef.current = handleQuickBookmark;
   const handleCatchUpRef = useRef(handleCatchUp);
   handleCatchUpRef.current = handleCatchUp;
+  const handleInstantAnswerRef = useRef(handleInstantAnswer);
+  handleInstantAnswerRef.current = handleInstantAnswer;
 
   // Manual quick note / chat paste summarization
   const handleSubmitQuickNote = async (useAi: boolean) => {
@@ -1002,6 +1326,7 @@ export default function App() {
     setIsFinalizing(true);
     try {
       const cur = sessionRef.current;
+      pushUndoSnapshot(cur.markdown);
       const res = await window.veilnote.finalizeMeetingNotes({
         title: cur.title,
         markdown: cur.markdown,
@@ -1074,6 +1399,7 @@ export default function App() {
         recentTranscript,
         lastScreenshotDataUrl: lastShot?.dataUrl,
         includeLastScreenshot: includeLastScreenshot && Boolean(lastShot),
+        uncheckedAgenda: (cur.agendaItems || []).filter((g) => !g.done).map((g) => g.text),
         mode: cur.mode,
       });
 
@@ -1421,8 +1747,14 @@ export default function App() {
     recentPointsRef.current = [];
     setCheckpointDismissedAt(0);
     setSession(
-      makeNewSession(settings.defaultMode, settings.defaultAttendees, settings.customGlossary)
+      makeNewSession(
+        settings.defaultMode,
+        settings.defaultAttendees,
+        settings.customGlossary,
+        settings.noteTemplate
+      )
     );
+    setMarkdownHistory([]);
     setAudioDataUrl(null);
     setNavView('session');
     setWorkspaceTab('preview');
@@ -1461,6 +1793,7 @@ export default function App() {
 
   // Compact Floating Black Glass HUD
   if (stealth.compactHud) {
+    const latestTr = session.transcripts[session.transcripts.length - 1];
     return (
       <CompactHud
         stealth={stealth}
@@ -1469,14 +1802,22 @@ export default function App() {
         isSpeaking={audioMetrics.isSpeaking}
         isCapturingScreen={isCapturingScreen}
         isCatchingUp={isCatchingUp}
+        isInstantAnswering={isInstantAnswering}
+        liveScreenWatch={settings.efficiency.liveScreenWatch}
         elapsedSec={session.durationSec}
         waveform={audioMetrics.waveform}
         tokenStats={session.tokenStats}
         recentBullets={recentBullets}
+        latestTranscript={
+          latestTr
+            ? `[${latestTr.speaker}${latestTr.detectedLang ? ` · ${latestTr.detectedLang}` : ''}] ${latestTr.compressedText}`
+            : undefined
+        }
         onStart={() => void handleStartMeeting()}
         onPauseToggle={handlePauseToggle}
         onStop={() => void handleStopMeeting()}
         onCaptureScreen={() => void handleCaptureScreen()}
+        onInstantAnswer={() => void handleInstantAnswer()}
         onCatchUp={() => void handleCatchUp()}
         onBookmark={() => handleQuickBookmark()}
         onTogglePeek={() => void handleUpdateStealth({ hudPeekNotes: !stealth.hudPeekNotes })}
@@ -1511,6 +1852,7 @@ export default function App() {
         bufferedSpeechSec={audioMetrics.bufferedSpeechSec}
         onUpdateStealth={(p) => void handleUpdateStealth(p)}
         onVerifyStealth={() => void handleVerifyStealth()}
+        onOpenShortcuts={() => setShowShortcuts(true)}
       />
 
       <div className="workspace-body">
@@ -1666,17 +2008,67 @@ export default function App() {
             </div>
           </div>
 
-          {/* Token Meter Mini Card */}
-          <div className="glass-card col" style={{ gap: 5 }}>
+          {/* Live Accuracy / High Interview Preset Switcher */}
+          <div className="glass-card col" style={{ gap: 7 }}>
             <div className="glass-card-title" style={{ marginBottom: 0 }}>
               <span className="row" style={{ gap: 5 }}>
-                <Zap size={12} color="#f4f4f5" /> Token Saver
+                <Zap size={12} color="#f4f4f5" /> Capture Mode
               </span>
-              <span className="mono" style={{ fontSize: 10, textTransform: 'uppercase' }}>
-                {settings.efficiency.preset}
+              <span className="mono" style={{ fontSize: 10, color: '#6ee7b7' }}>
+                {settings.efficiency.chunkDurationSec}s
               </span>
             </div>
-            <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+              {(
+                [
+                  { id: 'ultra-lite', label: 'Ultra-Lite' },
+                  { id: 'balanced', label: 'Balanced' },
+                  { id: 'detailed', label: 'Detailed' },
+                  { id: 'high-realtime', label: 'High · Live' },
+                ] as Array<{ id: EfficiencyPreset; label: string }>
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  className={`glass-btn sm ${settings.efficiency.preset === p.id ? 'primary' : ''}`}
+                  style={{ padding: '4px 6px', fontSize: 10.5 }}
+                  onClick={() => void handleQuickPresetSwitch(p.id)}
+                  title={
+                    p.id === 'high-realtime'
+                      ? 'High Mode: 7s real-time voice transcript + Live Screen Watch for interviews!'
+                      : `Switch to ${p.label}`
+                  }
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              className={`glass-btn sm ${settings.efficiency.liveScreenWatch ? 'emerald' : ''}`}
+              style={{ justifyContent: 'space-between', padding: '5px 8px', fontSize: 11 }}
+              onClick={() =>
+                void handleSaveSettings({
+                  ...settings,
+                  efficiency: {
+                    ...settings.efficiency,
+                    liveScreenWatch: !settings.efficiency.liveScreenWatch,
+                  },
+                })
+              }
+              title="Automatically watch screen changes while listening (0 tokens when unchanged)"
+            >
+              <span className="row" style={{ gap: 5 }}>
+                <Monitor size={12} /> Live Screen Watch
+              </span>
+              <span className="mono" style={{ fontSize: 10 }}>
+                {settings.efficiency.liveScreenWatch
+                  ? `ON (${settings.efficiency.liveScreenIntervalSec || 6}s)`
+                  : 'OFF'}
+              </span>
+            </button>
+
+            <div className="row" style={{ justifyContent: 'space-between', fontSize: 11.5, marginTop: 2 }}>
               <span className="mono" style={{ fontWeight: 700, color: '#ffffff' }}>
                 {totalTokens.toLocaleString()} tok
               </span>
@@ -1684,7 +2076,7 @@ export default function App() {
                 ~${session.tokenStats.estimatedCostUsd.toFixed(4)}
               </span>
             </div>
-            <div className="muted" style={{ fontSize: 10.5 }}>
+            <div className="muted" style={{ fontSize: 10 }}>
               Saved ~{session.tokenStats.savedTokensEstimate.toLocaleString()} tok ({savedPct}%) ·{' '}
               {cap === 0 ? 'No auto-stop' : `Alert @ ${(cap / 1000).toFixed(0)}k`}
             </div>
@@ -1835,6 +2227,214 @@ export default function App() {
                   ))}
                 </select>
 
+                {/* Quick Multilingual Selector Popover */}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    className="glass-btn sm"
+                    style={{ padding: '5px 8px', fontSize: 11 }}
+                    onClick={() => setShowLangPopover((v) => !v)}
+                    title="Change spoken input language & output notes language"
+                  >
+                    <Globe size={12} />
+                    <span className="mono" style={{ textTransform: 'uppercase' }}>
+                      {settings.language === 'auto' ? 'Auto' : settings.language}→
+                      {settings.outputLanguage === 'same' ? 'Same' : settings.outputLanguage}
+                    </span>
+                  </button>
+                  {showLangPopover && (
+                    <div className="glass-popover col" style={{ width: 265, left: 0, right: 'auto' }}>
+                      <div className="glass-card-title" style={{ marginBottom: 2 }}>
+                        <span>Multilingual Settings</span>
+                        <button
+                          className="icon-btn"
+                          style={{ width: 20, height: 20 }}
+                          onClick={() => setShowLangPopover(false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                      <label className="muted" style={{ fontSize: 10.5 }}>
+                        Spoken Input Language
+                      </label>
+                      <select
+                        className="glass-select"
+                        value={settings.language || 'auto'}
+                        onChange={(e) =>
+                          void handleSaveSettings({ ...settings, language: e.target.value })
+                        }
+                      >
+                        {INPUT_LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                      <label className="muted" style={{ fontSize: 10.5 }}>
+                        Output Notes Language
+                      </label>
+                      <select
+                        className="glass-select"
+                        value={settings.outputLanguage || 'same'}
+                        onChange={(e) =>
+                          void handleSaveSettings({ ...settings, outputLanguage: e.target.value })
+                        }
+                      >
+                        {OUTPUT_LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                      <label className="muted" style={{ fontSize: 10.5 }}>
+                        Note Structure Template
+                      </label>
+                      <select
+                        className="glass-select"
+                        value={session.noteTemplate || settings.noteTemplate || 'structured'}
+                        onChange={(e) => {
+                          const tpl = e.target.value as NoteTemplate;
+                          setSession((prev) => ({ ...prev, noteTemplate: tpl }));
+                          void handleSaveSettings({ ...settings, noteTemplate: tpl });
+                        }}
+                      >
+                        {(Object.keys(NOTE_TEMPLATE_META) as NoteTemplate[]).map((t) => (
+                          <option key={t} value={t}>
+                            {NOTE_TEMPLATE_META[t].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Pre-Meeting Agenda & Goal Tracker Popover */}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    className={`glass-btn sm ${(session.agendaItems?.length || 0) > 0 ? 'emerald' : ''}`}
+                    style={{ padding: '5px 8px', fontSize: 11 }}
+                    onClick={() => setShowAgendaPopover((v) => !v)}
+                    title="Set your meeting agenda & talking goals — Copilot reminds you if any goal is uncovered"
+                  >
+                    <Target size={12} />
+                    <span>
+                      Goals
+                      {(session.agendaItems?.length || 0) > 0
+                        ? ` ${(session.agendaItems || []).filter((g) => g.done).length}/${session.agendaItems!.length}`
+                        : ''}
+                    </span>
+                  </button>
+                  {showAgendaPopover && (
+                    <div className="glass-popover col" style={{ width: 310, left: 0, right: 'auto' }}>
+                      <div className="glass-card-title" style={{ marginBottom: 2 }}>
+                        <span>Pre-Meeting Goals &amp; Agenda</span>
+                        <button
+                          className="icon-btn"
+                          style={{ width: 20, height: 20 }}
+                          onClick={() => setShowAgendaPopover(false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                      <p className="muted" style={{ fontSize: 11, lineHeight: 1.4 }}>
+                        Track topics you want to cover. Unchecked goals guide Copilot &amp; What to Say.
+                      </p>
+                      <div className="row" style={{ gap: 5 }}>
+                        <input
+                          className="glass-input"
+                          style={{ flex: 1, padding: '5px 8px' }}
+                          placeholder="e.g. Confirm budget & deadline"
+                          value={newAgendaText}
+                          onChange={(e) => setNewAgendaText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && newAgendaText.trim()) {
+                              const item = {
+                                id: `ag_${Date.now()}`,
+                                text: newAgendaText.trim(),
+                                done: false,
+                              };
+                              setSession((prev) => ({
+                                ...prev,
+                                agendaItems: [...(prev.agendaItems || []), item],
+                              }));
+                              setNewAgendaText('');
+                            }
+                          }}
+                        />
+                        <button
+                          className="glass-btn primary sm"
+                          disabled={!newAgendaText.trim()}
+                          onClick={() => {
+                            const item = {
+                              id: `ag_${Date.now()}`,
+                              text: newAgendaText.trim(),
+                              done: false,
+                            };
+                            setSession((prev) => ({
+                              ...prev,
+                              agendaItems: [...(prev.agendaItems || []), item],
+                            }));
+                            setNewAgendaText('');
+                          }}
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                      <div className="col" style={{ maxHeight: 180, overflowY: 'auto', gap: 5 }}>
+                        {(session.agendaItems || []).map((g) => (
+                          <div
+                            key={g.id}
+                            className="row"
+                            style={{
+                              justifyContent: 'space-between',
+                              padding: '5px 8px',
+                              borderRadius: 8,
+                              background: 'rgba(255,255,255,0.05)',
+                              fontSize: 12,
+                            }}
+                          >
+                            <label
+                              className="row"
+                              style={{
+                                flex: 1,
+                                cursor: 'pointer',
+                                textDecoration: g.done ? 'line-through' : 'none',
+                                opacity: g.done ? 0.55 : 1,
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={g.done}
+                                onChange={(e) =>
+                                  setSession((prev) => ({
+                                    ...prev,
+                                    agendaItems: (prev.agendaItems || []).map((x) =>
+                                      x.id === g.id ? { ...x, done: e.target.checked } : x
+                                    ),
+                                  }))
+                                }
+                                style={{ accentColor: '#ffffff' }}
+                              />
+                              <span>{g.text}</span>
+                            </label>
+                            <button
+                              className="icon-btn"
+                              style={{ width: 20, height: 20 }}
+                              onClick={() =>
+                                setSession((prev) => ({
+                                  ...prev,
+                                  agendaItems: (prev.agendaItems || []).filter((x) => x.id !== g.id),
+                                }))
+                              }
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Per-Meeting Attendees & Glossary Popover */}
                 <div style={{ position: 'relative' }}>
                   <button
@@ -1900,6 +2500,25 @@ export default function App() {
                     </button>
                   </>
                 )}
+
+                {/* Instant Screen + Voice Interview Answer Button */}
+                <button
+                  className="glass-btn"
+                  style={{
+                    borderColor: 'rgba(255,255,255,0.34)',
+                    background: 'rgba(255,255,255,0.12)',
+                  }}
+                  onClick={() => void handleInstantAnswer()}
+                  disabled={isInstantAnswering}
+                  title="Analyze live screen + last 90s voice transcript to answer immediately (Ctrl+Shift+A)"
+                >
+                  {isInstantAnswering ? (
+                    <Loader2 size={14} className="spin" />
+                  ) : (
+                    <Zap size={14} />
+                  )}
+                  <span>Answer Now</span>
+                </button>
 
                 {/* Stealth Screenshot Context Button + Source Picker */}
                 <div style={{ position: 'relative', display: 'inline-flex' }}>
@@ -2059,6 +2678,130 @@ export default function App() {
               </div>
             )}
 
+            {instantAnswerOverlay && (
+              <div
+                style={{
+                  margin: '10px 16px 0',
+                  padding: '13px 16px',
+                  borderRadius: 14,
+                  background: 'rgba(14,14,18,0.96)',
+                  border: '1px solid rgba(255,255,255,0.28)',
+                  boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
+                  userSelect: 'text',
+                }}
+              >
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 7 }}>
+                  <div className="row" style={{ gap: 7 }}>
+                    <Zap size={14} color="#ffffff" />
+                    <strong style={{ fontSize: 13, color: '#ffffff' }}>
+                      Instant Live Answer
+                    </strong>
+                    <span className="glass-pill stealth-on" style={{ fontSize: 10, padding: '1px 7px' }}>
+                      {instantAnswerOverlay.screenshotUsed ? 'Live Screen + Voice' : 'Live Voice'}
+                    </span>
+                  </div>
+                  <div className="row" style={{ gap: 4 }}>
+                    <button
+                      className="glass-btn sm"
+                      onClick={() => {
+                        const txt = `${instantAnswerOverlay.directAnswer}\n\n${instantAnswerOverlay.keyPoints.map((k) => `- ${k}`).join('\n')}${instantAnswerOverlay.codeOrExample ? `\n\n${instantAnswerOverlay.codeOrExample}` : ''}`;
+                        void navigator.clipboard.writeText(txt);
+                        pushToast('Copied answer to clipboard.', 'success');
+                      }}
+                    >
+                      <Copy size={11} /> Copy
+                    </button>
+                    <button
+                      className="glass-btn sm"
+                      onClick={() => {
+                        const label = formatDuration(session.durationSec);
+                        const addition = `\n- \`[${label}]\` **Q:** ${instantAnswerOverlay.detectedQuestion}\n  - **Answer:** ${instantAnswerOverlay.directAnswer}\n`;
+                        setSession((prev) => ({
+                          ...prev,
+                          markdown: `${prev.markdown.trimEnd()}${addition}`,
+                        }));
+                        pushToast('Added Q&A to meeting notes.', 'success');
+                      }}
+                    >
+                      <Plus size={11} /> Add to Notes
+                    </button>
+                    <button
+                      className="icon-btn"
+                      style={{ width: 22, height: 22 }}
+                      onClick={() => setInstantAnswerOverlay(null)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: '#a1a1aa',
+                    marginBottom: 6,
+                    fontWeight: 600,
+                  }}
+                >
+                  Detected: {instantAnswerOverlay.detectedQuestion}
+                </div>
+                <p
+                  style={{
+                    fontSize: 13,
+                    lineHeight: 1.55,
+                    color: '#ffffff',
+                    marginBottom: 8,
+                    padding: '8px 10px',
+                    borderRadius: 9,
+                    background: 'rgba(255,255,255,0.06)',
+                  }}
+                >
+                  {instantAnswerOverlay.directAnswer}
+                </p>
+
+                {instantAnswerOverlay.keyPoints.length > 0 && (
+                  <ul
+                    style={{
+                      paddingLeft: 18,
+                      fontSize: 12,
+                      color: '#e4e4e7',
+                      lineHeight: 1.5,
+                      marginBottom: instantAnswerOverlay.codeOrExample ? 8 : 4,
+                    }}
+                  >
+                    {instantAnswerOverlay.keyPoints.map((kp, i) => (
+                      <li key={i}>{kp}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {instantAnswerOverlay.codeOrExample && (
+                  <pre
+                    className="mono"
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      background: 'rgba(0,0,0,0.65)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      fontSize: 11.5,
+                      color: '#f4f4f5',
+                      overflowX: 'auto',
+                      marginBottom: 6,
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    {instantAnswerOverlay.codeOrExample}
+                  </pre>
+                )}
+
+                {instantAnswerOverlay.followUp && (
+                  <div style={{ fontSize: 11.5, color: '#6ee7b7', marginTop: 4 }}>
+                    <strong>Smart follow-up to ask:</strong> {instantAnswerOverlay.followUp}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Inline Catch-Me-Up / Smart Replies Glass Cards */}
             {catchUpOverlay && (
               <div
@@ -2196,6 +2939,133 @@ export default function App() {
               </div>
 
               <div className="row" style={{ gap: 6 }}>
+                {workspaceTab === 'preview' && (
+                  <button
+                    className={`glass-btn sm ${splitLiveTranscript ? 'primary' : ''}`}
+                    onClick={() => setSplitLiveTranscript((v) => !v)}
+                    title="View live real-time voice transcript side-by-side with Markdown notes"
+                  >
+                    <Columns2 size={12} /> Split Live
+                  </button>
+                )}
+
+                {/* Note Tools Dropdown (Fact-Check, Translate, Expand, Condense, Flashcards, Glossary, Undo) */}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    className="glass-btn sm"
+                    onClick={() => setShowNoteTools((v) => !v)}
+                    disabled={isAuditingNotes || isTranslating || isRefining}
+                    title="Fact-check hallucinations, translate notes, flashcards, glossary & undo"
+                  >
+                    {isAuditingNotes || isTranslating || isRefining ? (
+                      <Loader2 size={12} className="spin" />
+                    ) : (
+                      <ShieldCheck size={12} />
+                    )}
+                    Note Tools
+                    <ChevronDown size={11} />
+                  </button>
+
+                  {showNoteTools && (
+                    <div className="glass-popover col" style={{ width: 268, gap: 6 }}>
+                      <div className="glass-card-title" style={{ marginBottom: 0 }}>
+                        <span>Grounded Note Tools</span>
+                        <button
+                          className="icon-btn"
+                          style={{ width: 20, height: 20 }}
+                          onClick={() => setShowNoteTools(false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+
+                      <button
+                        className="glass-btn emerald sm"
+                        style={{ justifyContent: 'flex-start' }}
+                        onClick={() => void handleAuditNotes()}
+                      >
+                        <ShieldCheck size={12} /> Fact-Check &amp; Remove Hallucinations
+                      </button>
+
+                      <button
+                        className="glass-btn sm"
+                        style={{ justifyContent: 'flex-start' }}
+                        onClick={() => void handleRefineNotes('expand')}
+                      >
+                        <Sparkles size={12} /> Enrich Bullets from Transcript
+                      </button>
+
+                      <button
+                        className="glass-btn sm"
+                        style={{ justifyContent: 'flex-start' }}
+                        onClick={() => void handleRefineNotes('condense')}
+                      >
+                        <FileText size={12} /> Condense to 1-Page Executive Brief
+                      </button>
+
+                      <button
+                        className="glass-btn sm"
+                        style={{ justifyContent: 'flex-start' }}
+                        onClick={() => void handleRefineNotes('flashcards')}
+                      >
+                        <Bookmark size={12} /> Append Study Flashcards / Q&amp;A
+                      </button>
+
+                      <button
+                        className="glass-btn sm"
+                        style={{ justifyContent: 'flex-start' }}
+                        onClick={() => void handleRefineNotes('glossary')}
+                      >
+                        <Globe size={12} /> Append Key Terms Glossary Table
+                      </button>
+
+                      <button
+                        className="glass-btn sm"
+                        style={{ justifyContent: 'flex-start' }}
+                        onClick={handleInsertChapterBreak}
+                      >
+                        <Plus size={12} /> Insert Topic Chapter Break (0 tok)
+                      </button>
+
+                      <div style={{ height: 1, background: 'rgba(255,255,255,0.12)' }} />
+
+                      <div className="row" style={{ gap: 5 }}>
+                        <select
+                          className="glass-select"
+                          style={{ flex: 1, padding: '4px 7px', fontSize: 11.5 }}
+                          value={translateTargetLang}
+                          onChange={(e) => setTranslateTargetLang(e.target.value)}
+                        >
+                          {OUTPUT_LANGUAGES.filter((l) => l.code !== 'same').map((l) => (
+                            <option key={l.code} value={l.code}>
+                              {l.nativeName}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          className="glass-btn sm"
+                          onClick={() => void handleTranslateNotes(translateTargetLang)}
+                        >
+                          <Languages size={12} /> Translate
+                        </button>
+                      </div>
+
+                      {markdownHistory.length > 0 && (
+                        <button
+                          className="glass-btn sm"
+                          style={{ justifyContent: 'flex-start' }}
+                          onClick={() => {
+                            setShowNoteTools(false);
+                            handleUndoMarkdown();
+                          }}
+                        >
+                          <RotateCcw size={12} /> Undo Last Change ({markdownHistory.length})
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <button
                   className="glass-btn sm"
                   onClick={() => void handleFinalizeNotes()}
@@ -2340,14 +3210,100 @@ export default function App() {
             </div>
 
             {/* Active Workspace Canvas */}
-            {workspaceTab === 'preview' && (
-              <div className="notes-canvas">
-                <MarkdownViewer
-                  markdown={filteredMarkdownForPreview}
-                  onToggleCheckbox={handleToggleMarkdownCheckbox}
-                />
-              </div>
-            )}
+            {workspaceTab === 'preview' &&
+              (splitLiveTranscript ? (
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(240px, 38%) 1fr',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      borderRight: '1px solid rgba(255,255,255,0.08)',
+                      padding: '12px 14px',
+                      overflowY: 'auto',
+                      background: 'rgba(0,0,0,0.2)',
+                      userSelect: 'text',
+                    }}
+                    className="col"
+                  >
+                    <div className="glass-card-title" style={{ marginBottom: 4 }}>
+                      <span className="row" style={{ gap: 6 }}>
+                        {isRecording && !isPaused && <span className="rec-dot" />}
+                        Live Voice Transcript
+                      </span>
+                      <span className="mono">{session.transcripts.length}</span>
+                    </div>
+                    {filteredTranscripts.length === 0 ? (
+                      <p className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>
+                        Start listening in <strong>High · Live</strong> mode to see real-time
+                        multilingual speech transcripts stream here every few seconds.
+                      </p>
+                    ) : (
+                      [...filteredTranscripts].reverse().map((t) => (
+                        <div
+                          key={t.id}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 10,
+                            background: 'rgba(255,255,255,0.045)',
+                            border: '1px solid rgba(255,255,255,0.08)',
+                          }}
+                        >
+                          <div
+                            className="row"
+                            style={{ justifyContent: 'space-between', marginBottom: 3 }}
+                          >
+                            <div className="row" style={{ gap: 5 }}>
+                              <span
+                                className="glass-pill"
+                                style={{ fontSize: 9.5, padding: '1px 6px' }}
+                              >
+                                {t.speaker}
+                              </span>
+                              {t.detectedLang && (
+                                <span
+                                  className="glass-pill"
+                                  style={{
+                                    fontSize: 9.5,
+                                    padding: '1px 6px',
+                                    color: '#a1a1aa',
+                                  }}
+                                >
+                                  {t.detectedLang}
+                                </span>
+                              )}
+                            </div>
+                            <span className="mono muted" style={{ fontSize: 10 }}>
+                              {formatDuration(t.elapsedSec)}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, lineHeight: 1.48, color: '#f4f4f5' }}>
+                            {t.compressedText}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="notes-canvas">
+                    <MarkdownViewer
+                      markdown={filteredMarkdownForPreview}
+                      onToggleCheckbox={handleToggleMarkdownCheckbox}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="notes-canvas">
+                  <MarkdownViewer
+                    markdown={filteredMarkdownForPreview}
+                    onToggleCheckbox={handleToggleMarkdownCheckbox}
+                  />
+                </div>
+              ))}
 
             {workspaceTab === 'tasks' && (
               <div className="notes-canvas">
@@ -2547,19 +3503,29 @@ export default function App() {
                           className="row"
                           style={{ justifyContent: 'space-between', marginBottom: 4 }}
                         >
-                          <span
-                            className="glass-pill"
-                            style={{
-                              fontSize: 10.5,
-                              padding: '2px 8px',
-                              borderColor:
-                                t.speaker === 'You'
-                                  ? 'rgba(255,255,255,0.38)'
-                                  : 'rgba(255,255,255,0.16)',
-                            }}
-                          >
-                            {t.speaker}
-                          </span>
+                          <div className="row" style={{ gap: 6 }}>
+                            <span
+                              className="glass-pill"
+                              style={{
+                                fontSize: 10.5,
+                                padding: '2px 8px',
+                                borderColor:
+                                  t.speaker === 'You'
+                                    ? 'rgba(255,255,255,0.38)'
+                                    : 'rgba(255,255,255,0.16)',
+                              }}
+                            >
+                              {t.speaker}
+                            </span>
+                            {t.detectedLang && (
+                              <span
+                                className="glass-pill"
+                                style={{ fontSize: 10, padding: '2px 7px', color: '#a1a1aa' }}
+                              >
+                                {t.detectedLang}
+                              </span>
+                            )}
+                          </div>
                           <span className="mono muted" style={{ fontSize: 11 }}>
                             {formatDuration(t.elapsedSec)}
                           </span>
@@ -2713,6 +3679,20 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* First-Launch Onboarding Wizard */}
+      {showOnboarding && (
+        <OnboardingModal
+          settings={settings}
+          onSaveSettings={handleSaveSettings}
+          onSaveApiKey={handleSaveApiKey}
+          onTryDemo={handleRunDemoMeeting}
+          onComplete={() => setShowOnboarding(false)}
+        />
+      )}
+
+      {/* Shortcuts & System Readiness Diagnostics Modal */}
+      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
 
       {/* Settings & API Keys Modal */}
       {showSettings && (
