@@ -216,10 +216,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </span>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-                  <div className="col" style={{ gap: 4 }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr)',
+                    gap: 10,
+                    alignItems: 'end',
+                  }}
+                >
+                  <div className="col" style={{ gap: 4, minWidth: 0 }}>
                     <label className="muted" style={{ fontSize: 11 }}>
-                      Summarization & Vision Provider
+                      Summarization &amp; Vision Provider
                     </label>
                     <select
                       className="glass-select"
@@ -241,15 +248,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </select>
                   </div>
 
-                  <div className="col" style={{ gap: 4 }}>
-                    <div className="row" style={{ justifyContent: 'space-between' }}>
-                      <label className="muted" style={{ fontSize: 11 }}>
-                        Model (Ultra-Cheap Recommended)
+                  <div className="col" style={{ gap: 4, minWidth: 0 }}>
+                    <div className="row" style={{ justifyContent: 'space-between', gap: 4 }}>
+                      <label
+                        className="muted"
+                        style={{
+                          fontSize: 11,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        Model
                       </label>
                       {draft.llmProvider === 'gemini' && keyStatus.gemini.configured && (
                         <button
                           className="glass-btn sm"
-                          style={{ padding: '1px 6px', fontSize: 10 }}
+                          style={{ padding: '1px 6px', fontSize: 10, flexShrink: 0 }}
                           onClick={() => void handleRefreshGeminiModels()}
                           disabled={loadingGeminiModels}
                           title="Fetch live Gemini models available on your API key"
@@ -288,7 +303,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
                   </div>
 
-                  <div className="col" style={{ gap: 4 }}>
+                  <div className="col" style={{ gap: 4, minWidth: 0 }}>
                     <label className="muted" style={{ fontSize: 11 }}>
                       Speech-to-Text Engine
                     </label>
@@ -606,8 +621,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>Accuracy, Live Screen Watch &amp; Languages</span>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-                  <div className="col" style={{ gap: 4 }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)',
+                    gap: 10,
+                  }}
+                >
+                  <div className="col" style={{ gap: 4, minWidth: 0 }}>
                     <label className="muted" style={{ fontSize: 11 }}>
                       Spoken Input Language
                     </label>
@@ -624,7 +645,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </select>
                   </div>
 
-                  <div className="col" style={{ gap: 4 }}>
+                  <div className="col" style={{ gap: 4, minWidth: 0 }}>
                     <label className="muted" style={{ fontSize: 11 }}>
                       Output Notes Language
                     </label>
@@ -643,7 +664,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </select>
                   </div>
 
-                  <div className="col" style={{ gap: 4 }}>
+                  <div className="col" style={{ gap: 4, minWidth: 0 }}>
                     <label className="muted" style={{ fontSize: 11 }}>
                       Default Note Template
                     </label>

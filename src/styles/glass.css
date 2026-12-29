@@ -511,6 +511,8 @@ body,
 .glass-select,
 .glass-input,
 .glass-textarea {
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-glass-input);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text-primary);
@@ -520,6 +522,13 @@ body,
   font-family: inherit;
   outline: none;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.glass-select {
+  width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .glass-select:focus,
